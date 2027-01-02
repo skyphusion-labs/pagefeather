@@ -3257,3 +3257,30 @@ test('#5194: after DROP TABLE of a parent, INSERT, DELETE and a change of the ke
 	assert.equal(r.results[7].ok, true, r.results[7].error);
 	o.close();
 });
+
+// pagefeather#5274: on the object, which holds the keys, CHANGE of a parent column takes the children along.
+test('CHANGE of a column that a foreign key points to keeps the children, their rows and their actions', { skip, timeout: 60000 }, async () => {
+	const o = await seeded([...SETUP, ...CHILDREN]);
+	const rows = () => ['p', 'cascade_child', 'plain_child'].map((t) => o.d.prepare(`SELECT * FROM ${t}`).all().map((r) => JSON.stringify(Object.values(r))));
+	const before = rows();
+	const r = await run(o, ['ALTER TABLE p CHANGE id pid bigint unsigned NOT NULL AUTO_INCREMENT'], { driver: 'answers' });
+	assert.deepEqual(r.results.filter((x) => !x.ok), []);
+	assert.deepEqual(rows(), before);
+	for (const child of ['cascade_child', 'plain_child']) assert.equal(o.d.prepare(`SELECT "to" AS c FROM pragma_foreign_key_list('${child}')`).get().c, 'pid', child);
+	assert.equal(foreignKeys(o), 1);
+	const after = await run(o, ['DELETE FROM p WHERE pid = 2', 'INSERT INTO plain_child VALUES (9, 999)'], { driver: 'answers' });
+	assert.deepEqual(after.results.map((x) => x.ok), [true, false]);
+	assert.equal(o.d.prepare('SELECT count(*) AS n FROM cascade_child').get().n, 1);
+	o.close();
+});
+
+test('CHANGE of a parent column that the object refuses for an orphan leaves the catalog as it was', { skip, timeout: 60000 }, async () => {
+	const o = await orphaned(['CREATE TABLE p (id int NOT NULL PRIMARY KEY)', 'INSERT INTO p VALUES (1)', 'CREATE TABLE c (x int, CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id))'], ['INSERT INTO c VALUES (9)']);
+	const keys = () => JSON.stringify(o.d.prepare('SELECT * FROM _wp_sqlite_mysql_information_schema_key_column_usage ORDER BY table_name, constraint_name').all());
+	const before = keys();
+	const r = await run(o, ['ALTER TABLE p CHANGE id id2 int NOT NULL'], { driver: 'answers' });
+	assert.match(String(r.results[0].error), /FOREIGN KEY constraint failed/);
+	assert.equal(keys(), before);
+	assert.equal(o.d.prepare("SELECT name FROM pragma_table_info('p')").get().name, 'id');
+	o.close();
+});

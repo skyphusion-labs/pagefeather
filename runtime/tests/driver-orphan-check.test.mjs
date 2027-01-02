@@ -245,11 +245,16 @@ for (const [name, [setup, statement]] of Object.entries(CANNOT_READ)) {
 }
 
 for (const mode of ['bunny', 'd1']) {
-	test(`#5246 ${mode}: a parent with no key on the columns gets the answer it got without the check`, { skip }, async () => {
-		const setup = ['CREATE TABLE p (id int NOT NULL, n int)', 'INSERT INTO p VALUES (1, 1)', 'CREATE TABLE c (pid int)', 'INSERT INTO c VALUES (9)'];
-		const [was, is] = await both(mode, setup, ['ALTER TABLE c ADD FOREIGN KEY (pid) REFERENCES p (n)']);
-		assert.deepEqual(is, was);
-		assert.match(String(is[0][0]), /mismatch/);
+	// pagefeather#5310: MySQL's 6125 comes first, before a write. Before, the record got the key and the table did not.
+	test(`#5246 ${mode}: a parent with no key on the columns is 6125 before the first write`, { skip }, async () => {
+		const o = openObject(mode);
+		for (const a of await run(o, ['CREATE TABLE p (id int NOT NULL, n int)', 'INSERT INTO p VALUES (1, 1)', 'CREATE TABLE c (pid int)', 'INSERT INTO c VALUES (9)'])) assert.equal(typeof a, 'object', a);
+		const before = snapshot(o);
+		// Also with foreign_key_checks = 0: before, SQLite answered "foreign key mismatch" there too, after the writes.
+		for (const statements of [[], ['SET foreign_key_checks = 0']]) {
+			assert.match(String((await run(o, [...statements, 'ALTER TABLE c ADD FOREIGN KEY (pid) REFERENCES p (n)'])).at(-1)), /6125 /);
+			assert.deepEqual(snapshot(o), before);
+		}
 	});
 }
 

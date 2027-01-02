@@ -625,10 +625,284 @@ NAMED = """\t\t// pagefeather#5278: the copy names the row id with a name that n
 \t\t}
 """
 
+# pagefeather#5274: CHANGE with a new name renames the column in the foreign keys too, as RENAME COLUMN does.
+# pagefeather#5274: CHANGE with a new name renames the column in the foreign keys too. The key rows of the record are
+# written by the rebuild, when the real table has the new names, so a statement that fails before that leaves them.
+# SQLite's own RENAME COLUMN takes the REFERENCES of the child tables along. The rebuild of the table
+# then copies from the new names. It is part of the list where there is one.
+# patch-unique-keys.py and patch-charset.py need the line before the record and the line of the rebuild with the one after
+# it, so both stay next to what they were next to.
+KEPT = """			$this->pf_keep( array( $table_name ) );
+			$this->information_schema_builder->record_alter_table( $node );
+"""
+ASKED = """			$pf_renamed = $table_is_temporary ? array() : $this->pf_parent_renames( $table_name, $node, $column_map );
+			$pf_plan    = $this->pf_key_plan( $table_is_temporary, $table_name, $node, array_column( $column_names, 'COLUMN_NAME', 'COLUMN_NAME_LOWERCASE' ) );
+""" + KEPT
+RECORD = """			$this->information_schema_builder->record_alter_table( $node );
+			$this->recreate_table_from_information_schema( $table_is_temporary, $table_name, $column_map );
+"""
+NATIVE = """			$this->information_schema_builder->record_alter_table( $node );
+			$this->pf_fk_renames = $pf_renamed;
+			$this->pf_key_rows   = $pf_plan;
+			$this->recreate_table_from_information_schema( $table_is_temporary, $table_name, $column_map );
+"""
+# The rebuild takes the renames at its start, so that no later rebuild sees them, also after a failed one. The anchor of
+# patch-charset.py stays as it was: the call of the rebuild with the line after it.
+START = "\t\t?array $column_map = null\n\t): void {\n"
+TAKE = START + """\t\t$pf_renames          = $this->pf_fk_renames; // pagefeather#5274
+\t\t$this->pf_fk_renames = array();
+\t\t$pf_plan             = $this->pf_key_rows;
+\t\t$pf_names            = $pf_plan; // the list saves the key rows later, so CREATE TABLE cannot read them
+\t\t$this->pf_key_rows   = array();
+"""
+COPY = "\t\ttry { // pagefeather#5230: the setting goes back on every exit\n"
+NATIVE_COPY = COPY + """
+		foreach ( $pf_renames as list( $pf_old, $pf_new ) ) { // pagefeather#5274
+			$this->pf_write( sprintf( 'ALTER TABLE %s RENAME COLUMN %s TO %s', $this->quote_sqlite_identifier( $table_name ), $this->quote_sqlite_identifier( $pf_old ), $this->quote_sqlite_identifier( $pf_new ) ) );
+			$pf_plan = $this->pf_write_key_rows( $pf_plan, $pf_old );
+		}
+"""
+# The copy then reads each renamed column by its new name.
+SELECTS = "\t\t$select_list = array();\n\t\tforeach ( $column_map as $old_name => $new_name ) {\n"
+FROM_NEW = """		foreach ( $pf_renames as list( $pf_old, $pf_new ) ) { // pagefeather#5274
+			$pf_map = array();
+			foreach ( $column_map as $pf_from => $pf_to ) {
+				$pf_map[ 0 === strcasecmp( (string) $pf_from, $pf_old ) ? $pf_new : $pf_from ] = $pf_to;
+			}
+			$column_map = $pf_map;
+		}
+
+""" + SELECTS
+# The new table is made with the new names of the keys, and the key rows are written when the table is in place.
+MADE = "\t\t$queries               = $this->get_sqlite_create_table_statement( $table_is_temporary, $table_name, $tmp_table_name );\n"
+MADE_NAMED = """		$this->pf_key_names = $pf_names; // pagefeather#5274
+		try {
+""" + "\t" + MADE + """		} finally {
+			$this->pf_key_names = array();
+		}
+"""
+SWAPPED = """				$quoted_table_name
+			)
+		);
+
+		// 6. Reconstruct indexes, triggers, and views."""
+KEYS_WRITTEN = """				$quoted_table_name
+			)
+		);
+		$this->pf_write_key_rows( $pf_plan ); // pagefeather#5274
+
+		// 6. Reconstruct indexes, triggers, and views."""
+NATIVE_LIST = r"""	private $pf_fk_renames = array(); // pagefeather#5274: [ old name, new name ] for the next rebuild
+	private $pf_key_rows   = array(); // pagefeather#5274: the key rows that the next rebuild writes
+	private $pf_key_names  = array(); // pagefeather#5274: the key rows that the CREATE TABLE statement takes as written
+
+	/**
+	 * pagefeather#5274: when CHANGE gives a new name to a column that a foreign key points to, the renames of the
+	 * statement that SQLite has to do itself, in their order. It runs before the first write.
+	 *
+	 * @param string         $table      The table.
+	 * @param WP_Parser_Node $node       The ALTER TABLE.
+	 * @param array          $column_map Lower case name of each column that stays => its name after the statement.
+	 */
+	private function pf_parent_renames( string $table, WP_Parser_Node $node, array $column_map ): array {
+		$renames = array();
+		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
+			if ( WP_MySQL_Lexer::CHANGE_SYMBOL !== $action->get_first_child_token()->id ) {
+				continue;
+			}
+			$old = $this->unquote_sqlite_identifier( $this->translate( $action->get_first_child_node( 'fieldIdentifier' ) ) );
+			$new = $this->unquote_sqlite_identifier( $this->translate( $action->get_first_child_node( 'identifier' ) ) );
+			if ( 0 !== strcasecmp( $old, $new ) ) {
+				$renames[] = array( $old, $new );
+			}
+		}
+		if ( ! $renames ) {
+			return array();
+		}
+		$catalog = function ( string $name ) {
+			return $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, $name ) );
+		};
+		$schema  = WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME;
+		$pointed = $this->execute_sqlite_query(
+			'SELECT lower(referenced_column_name) FROM ' . $catalog( 'key_column_usage' ) . ' WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE',
+			array( $schema, $table )
+		)->fetchAll( PDO::FETCH_COLUMN );
+		if ( ! $pointed ) {
+			return array();
+		}
+		$real   = $this->execute_sqlite_query( 'SELECT lower(name) FROM pragma_table_info(?)', array( $table ) )->fetchAll( PDO::FETCH_COLUMN );
+		$listed = $this->execute_sqlite_query(
+			'SELECT lower(column_name) FROM ' . $catalog( 'columns' ) . ' WHERE table_schema = ? AND table_name = ? COLLATE NOCASE',
+			array( $schema, $table )
+		)->fetchAll( PDO::FETCH_COLUMN );
+		// A stopped change: the record and the table have other columns, or a key row names a column that is not there.
+		$stopped = array_diff( $real, $listed ) || array_diff( $listed, $real ) || array_diff( $pointed, $real );
+		$olds    = array_map( 'strtolower', array_column( $renames, 0 ) );
+		if ( ! $stopped && ! array_intersect( $olds, $pointed ) ) {
+			return array();
+		}
+		// A name that only the record has (an earlier, stopped change) has nothing to rename. With some names real and
+		// others not, a rename can move the values of one column to another.
+		$there = count( array_intersect( $olds, $real ) );
+		if ( 0 === $there ) {
+			return array();
+		}
+		if ( $there < count( $olds ) ) {
+			throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'CHANGE of several columns after a stopped change; use one CHANGE in each statement'" );
+		}
+		$done   = array();
+		$before = $real; // the columns of the table now: the loop changes $real
+		foreach ( $renames as list( $old, $new ) ) {
+			if ( in_array( strtolower( $new ), $real, true ) ) {
+				// After a stopped change the copy fails for a name that is not there, and the record is repaired.
+				if ( array_diff( array_map( 'strtolower', array_keys( $column_map ) ), $before ) ) {
+					return array();
+				}
+				throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'CHANGE of a column that a foreign key points to, to the name of a column that the statement drops; use separate statements'" );
+			}
+			$real[ array_search( strtolower( $old ), $real, true ) ] = strtolower( $new );
+			$done[] = array( $old, $new );
+		}
+		return $done;
+	}
+
+	/**
+	 * pagefeather#5274: the foreign key rows that CHANGE renames, of the table and of the tables that point to it, as
+	 * they are before the statement. A key that the statement drops is not among them, so a row that ADD writes is never
+	 * one. The last entry is for the rows of the other keys: they take the columns of their indexes.
+	 */
+	private function pf_key_plan( bool $temporary, string $table, WP_Parser_Node $node, array $columns ): array {
+		$names   = array(); // lower case old name => new name
+		$renamed = false; // a column gets another name, also one of another letter case only
+		$gone    = array(); // lower case names of the foreign keys that the statement drops
+		$name_of = function ( $item ) {
+			return strtolower( $this->unquote_sqlite_identifier( $this->translate( $item ) ) );
+		};
+		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
+			$verb   = $action->get_first_child_token()->id;
+			$column = $action->get_first_child_node( 'fieldIdentifier' );
+			if ( WP_MySQL_Lexer::CHANGE_SYMBOL === $verb ) {
+				$old           = $name_of( $column );
+				$names[ $old ] = $this->unquote_sqlite_identifier( $this->translate( $action->get_first_child_node( 'identifier' ) ) );
+				$renamed       = $renamed || ( $columns[ $old ] ?? null ) !== $names[ $old ];
+			} elseif ( WP_MySQL_Lexer::DROP_SYMBOL !== $verb || $action->has_child_token( WP_MySQL_Lexer::CHECK_SYMBOL ) ) {
+				continue;
+			} elseif ( $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) {
+				$parts  = $column->get_descendant_nodes( 'identifier' );
+				$gone[] = $name_of( end( $parts ) );
+			} elseif ( ! $column && ! $action->has_child_token( WP_MySQL_Lexer::PRIMARY_SYMBOL ) && ! $action->get_first_child_node( 'indexRef' ) ) {
+				$gone[] = $name_of( $action->get_first_child_node( 'identifier' ) ); // DROP CONSTRAINT
+			}
+		}
+		if ( ! $renamed ) {
+			return array(); // also CHANGE a a, which dbDelta sends: nothing to read or write
+		}
+		$keys   = $this->information_schema_builder->get_table_name( $temporary, 'key_column_usage' );
+		$schema = WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME;
+		$rows   = $this->execute_sqlite_query(
+			'SELECT rowid, table_name, constraint_name, ordinal_position, column_name, referenced_table_name, referenced_column_name FROM ' . $this->quote_sqlite_identifier( $keys )
+				. ' WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ( table_name = ? COLLATE NOCASE OR referenced_table_name = ? COLLATE NOCASE )',
+			array( $schema, $table, $table )
+		)->fetchAll( PDO::FETCH_NUM );
+		$taken = array_map( 'strtolower', $names );
+		// Where each statement commits by itself, a stop can leave such a record with the old name, which another column
+		// then has: nothing shows that it is old, and the way back moves the key to that column.
+		$pdo  = $this->connection->get_pdo();
+		$each = $pdo instanceof D1_PDO && ! $pdo->takes_list();
+		$updates = array();
+		foreach ( $rows as list( $id, $of, $constraint, $position, $column, $parent, $to ) ) {
+			$mine = 0 === strcasecmp( $of, $table );
+			if ( $mine && in_array( strtolower( $constraint ), $gone, true ) ) {
+				continue;
+			}
+			if ( $each ) {
+				$used = array_merge( $mine ? array( strtolower( $column ) ) : array(), 0 === strcasecmp( $parent, $table ) ? array( strtolower( $to ) ) : array() );
+				foreach ( $used as $old ) {
+					if ( isset( $taken[ $old ] ) && $taken[ $old ] !== $old && in_array( $old, $taken, true ) ) {
+						throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'CHANGE of a column of a foreign key while another CHANGE takes its old name; use one CHANGE in each statement'" );
+					}
+				}
+			}
+			$row  = array( 'id' => $id, 'keys' => $keys, 'table' => $of, 'constraint' => $constraint, 'position' => $position, 'foreign' => true );
+			$from = strtolower( $column );
+			if ( $mine && isset( $names[ $from ] ) && $names[ $from ] !== $column ) {
+				$updates[] = $row + array( 'field' => 'column_name', 'from' => $from, 'to' => $names[ $from ] );
+			}
+			$from = strtolower( $to );
+			if ( 0 === strcasecmp( $parent, $table ) && isset( $names[ $from ] ) && $names[ $from ] !== $to ) {
+				$updates[] = $row + array( 'field' => 'referenced_column_name', 'from' => $from, 'to' => $names[ $from ] );
+			}
+		}
+		// The catalog holds each column of a foreign key once. In the order of the parts of the statement, a name is
+		// free when a row takes it: a CHANGE to the name of a column that a later part renames is refused before this.
+		$order = array_flip( array_keys( $names ) );
+		usort(
+			$updates,
+			function ( $a, $b ) use ( $order ) {
+				return $order[ $a['from'] ] <=> $order[ $b['from'] ];
+			}
+		);
+		$updates[] = array( 'keys' => $keys, 'table' => $table, 'foreign' => false, 'field' => null, 'from' => '', 'indexes' => $this->information_schema_builder->get_table_name( $temporary, 'statistics' ) );
+		return $updates;
+	}
+
+	/** pagefeather#5274: writes the key rows of one old column name, or of all. It gives back the others. */
+	private function pf_write_key_rows( array $plan, ?string $from = null ): array {
+		$rest = array();
+		foreach ( $plan as $row ) {
+			if ( null !== $from && 0 !== strcasecmp( $row['from'], $from ) ) {
+				$rest[] = $row;
+				continue;
+			}
+			$table = $this->quote_sqlite_identifier( $row['keys'] );
+			if ( null !== $row['field'] ) {
+				// By the rowid: the statement can drop the key and add one with its name, and that row has to stay.
+				$this->pf_write( "UPDATE $table SET {$row['field']} = ? WHERE rowid = ?", array( $row['to'], $row['id'] ) );
+				continue;
+			}
+			// The rows of PRIMARY KEY and UNIQUE are what the record of the indexes says, also after a stopped change.
+			$index = 'FROM ' . $this->quote_sqlite_identifier( $row['indexes'] ) . " s WHERE s.table_schema = $table.table_schema AND s.table_name = $table.table_name AND s.index_name = $table.constraint_name AND s.seq_in_index = $table.ordinal_position";
+			$where = ' WHERE table_schema = ? AND table_name = ? AND referenced_table_name IS NULL';
+			$of    = array( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $row['table'] );
+			// DROP INDEX leaves the row of the key: of two rows of one position, the newer is the key.
+			$newest = "SELECT MAX(rowid) FROM $table$where GROUP BY constraint_name, ordinal_position";
+			// RENAME INDEX writes `statistics` and the key rows apart. After a stop between them, one of them has a name
+			// on the way, and a key row without a partner in `statistics` is still good.
+			$way    = 'table_schema = ? AND table_name = ? AND substr(';
+			$moving = $this->execute_sqlite_query(
+				'SELECT 1 FROM ' . $this->quote_sqlite_identifier( $row['indexes'] ) . " WHERE {$way}index_name, 1, 14) = '_wp_tmp_index_'"
+					. " UNION ALL SELECT 1 FROM $table WHERE {$way}constraint_name, 1, 14) = '_wp_tmp_index_'",
+				array_merge( $of, $of )
+			)->fetchColumn();
+			$alone = $moving ? '' : "NOT EXISTS (SELECT 1 $index) OR ";
+			$this->pf_write( "DELETE FROM $table$where AND ( {$alone}rowid NOT IN ($newest) )", array_merge( $of, $of ) );
+			$this->pf_write( "UPDATE $table SET column_name = (SELECT s.column_name $index)$where AND EXISTS (SELECT 1 $index)", $of );
+		}
+		return $rest;
+	}
+
+	/** pagefeather#5274: the key rows of a CREATE TABLE statement, with the names that the rebuild will write. */
+	private function pf_new_key_names( string $table, array $rows ): array {
+		foreach ( $this->pf_key_names as $new ) {
+			if ( ! $new['foreign'] || 0 !== strcasecmp( $new['table'], $table ) ) {
+				continue;
+			}
+			foreach ( $rows as $i => $row ) {
+				if ( $row['CONSTRAINT_NAME'] === $new['constraint'] && (string) $row['ORDINAL_POSITION'] === (string) $new['position'] ) {
+					$rows[ $i ][ strtoupper( $new['field'] ) ] = $new['to'];
+				}
+			}
+		}
+		return $rows;
+	}
+
+	private function pf_alter_table( WP_Parser_Node $node ): void {
+"""
+
 engine = sys.argv[1]
 builder = os.path.join(os.path.dirname(engine), "class-wp-sqlite-information-schema-builder.php")
 texts = {}
-for path, old, new in ((engine, HEAD, AROUND), (engine, DROPPED, GUARDED), (engine, ROWID, NAMED), (builder, ORDER, RENAMED), (builder, ALTERS, ENFORCED), (builder, METHOD, RENAMER)):
+for path, old, new in ((engine, HEAD, AROUND), (engine, DROPPED, GUARDED), (engine, ROWID, NAMED), (builder, ORDER, RENAMED), (builder, ALTERS, ENFORCED), (builder, METHOD, RENAMER), (engine, KEPT, ASKED), (engine, RECORD, NATIVE), (engine, START, TAKE), (engine, COPY, NATIVE_COPY), (engine, MADE, MADE_NAMED), (engine, SWAPPED, KEYS_WRITTEN), (engine, SELECTS, FROM_NEW), (engine, "\tprivate function pf_alter_table( WP_Parser_Node $node ): void {\n", NATIVE_LIST)):
     if path not in texts:
         with open(path, encoding="utf-8") as handle:
             texts[path] = handle.read()
@@ -636,6 +910,15 @@ for path, old, new in ((engine, HEAD, AROUND), (engine, DROPPED, GUARDED), (engi
     if found != 1:
         sys.exit("patch-alter-answers: expected 1 of %r, found %d" % (old, found))
     texts[path] = texts[path].replace(old, new, 1)
+# The function that makes the CREATE TABLE statement: the first of the two loops of this text after its start.
+NEW_NAMES = "\t\t\t$key_column_usage_info = $this->pf_new_key_names( $table_name, $key_column_usage_info ); // pagefeather#5274\n"
+LOOP = "\t\t\tforeach ( $key_column_usage_info as $key_column_usage ) {\n"
+try:
+    at = texts[engine].index("private function get_sqlite_create_table_statement(")
+    at = texts[engine].index(LOOP, at)
+except ValueError:
+    sys.exit("patch-alter-answers: the key rows of CREATE TABLE are not there")
+texts[engine] = texts[engine][:at] + NEW_NAMES + texts[engine][at:]
 for path, text in texts.items():
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)

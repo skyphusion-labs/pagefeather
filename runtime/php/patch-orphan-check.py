@@ -19,6 +19,156 @@ eng = sys.argv[1]
 s = io.open(eng, encoding="utf-8").read()
 
 METHODS = r"""	/**
+	 * pagefeather#5310: MySQL's errors for a column that ADD or CHANGE gives a second time, and for a new foreign key
+	 * over a missing column or to columns with no key, before the first write. Also with foreign_key_checks = 0.
+	 *
+	 * @param string         $table      The table.
+	 * @param WP_Parser_Node $node       The ALTER TABLE.
+	 * @param array          $column_map Lower case name of each column that stays => its name after the statement.
+	 */
+	private function pf_require_key_targets( string $table, WP_Parser_Node $node, array $column_map ): void {
+		$name_of = function ( $item ) {
+			return strtolower( $this->unquote_sqlite_identifier( $this->translate( $item ) ) );
+		};
+		$fail    = function ( string $state, int $code, string $message ) {
+			return $this->new_driver_exception( "SQLSTATE[$state]: $code $message", $state, null, array( $state, $code, $message ) );
+		};
+		$after   = array(); // lower case name that the column has now => lower case name after the statement
+		foreach ( $column_map as $old => $new ) {
+			$after[ strtolower( (string) $old ) ] = strtolower( (string) $new );
+		}
+		$columns = array_values( $after );
+		$unique  = array(); // the column names of each primary and unique key that the statement makes
+		$foreign = array(); // [ action, tableConstraintDef, references ]
+		$gone    = array(); // lower case names of the keys that the statement drops
+		$changes = false;
+		$added   = array(); // lower case names that ADD gives, up to the action
+		foreach ( $node->get_descendant_nodes( 'alterListItem' ) as $action ) {
+			$verb    = $action->get_first_child_token()->id;
+			$changes = $changes || WP_MySQL_Lexer::CHANGE_SYMBOL === $verb;
+			// The record takes the actions in order, so a name has to be free when ADD comes (pagefeather#5274).
+			if ( WP_MySQL_Lexer::CHANGE_SYMBOL === $verb ) {
+				$old = $name_of( $action->get_first_child_node( 'fieldIdentifier' ) );
+				if ( in_array( $old, $added, true ) && $old !== $name_of( $action->get_first_child_node( 'identifier' ) ) ) {
+					throw $fail( '42000', 1235, "This version of MySQL doesn't yet support 'ADD of a column name before the CHANGE that frees it; put the CHANGE first'" );
+				}
+			}
+			// The record takes DROP COLUMN where it stands, so it cannot free a name for an earlier ADD.
+			if ( WP_MySQL_Lexer::DROP_SYMBOL === $verb && ! $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) ) {
+				$dropped = $action->get_first_child_node( 'fieldIdentifier' );
+				if ( $dropped && in_array( $name_of( $dropped ), $added, true ) ) {
+					throw $fail( '42000', 1235, "This version of MySQL doesn't yet support 'ADD of a column name before the DROP that frees it; put the DROP first'" );
+				}
+			}
+			foreach ( $this->pf_column_definitions( $action ) as list( $item, $definition ) ) {
+				$name = $name_of( $item );
+				if ( WP_MySQL_Lexer::ADD_SYMBOL === $verb ) {
+					if ( in_array( $name, $columns, true ) ) {
+						throw $fail( '42S21', 1060, "Duplicate column name '$name'" );
+					}
+					$columns[] = $name;
+					$added[]   = $name;
+				}
+				foreach ( array( WP_MySQL_Lexer::UNIQUE_SYMBOL, WP_MySQL_Lexer::PRIMARY_SYMBOL, WP_MySQL_Lexer::KEY_SYMBOL, WP_MySQL_Lexer::SERIAL_SYMBOL ) as $word ) {
+					if ( $definition->get_first_descendant_token( $word ) ) {
+						$unique[] = array( $name );
+						break;
+					}
+				}
+			}
+			if ( WP_MySQL_Lexer::ADD_SYMBOL === $verb ) {
+				foreach ( $action->get_descendant_nodes( 'tableConstraintDef' ) as $def ) {
+					$reference = $def->get_first_descendant_node( 'references' );
+					if ( $reference ) {
+						$foreign[] = array( $action, $def, $reference );
+					} elseif ( $def->get_first_descendant_token( WP_MySQL_Lexer::UNIQUE_SYMBOL ) || $def->get_first_descendant_token( WP_MySQL_Lexer::PRIMARY_SYMBOL ) ) {
+						$parts = array();
+						foreach ( $def->get_descendant_nodes( 'keyPart' ) as $part ) {
+							$parts[] = $name_of( $part->get_first_child_node( 'identifier' ) );
+						}
+						$unique[] = $parts;
+					}
+				}
+			} elseif ( WP_MySQL_Lexer::DROP_SYMBOL === $verb && ! $action->has_child_token( WP_MySQL_Lexer::FOREIGN_SYMBOL ) && ! $action->has_child_token( WP_MySQL_Lexer::CHECK_SYMBOL ) ) {
+				$index = $action->get_first_child_node( 'indexRef' ) ?? $action->get_first_child_node( 'identifier' );
+				if ( $action->has_child_token( WP_MySQL_Lexer::PRIMARY_SYMBOL ) ) {
+					$gone['primary'] = true;
+				} elseif ( $index ) {
+					$gone[ $name_of( $index ) ] = true;
+				}
+			}
+		}
+		// Two columns of one name: a CHANGE to the name that a column has.
+		if ( $changes && count( $columns ) !== count( array_unique( $columns ) ) ) {
+			$twice = array_keys( array_filter( array_count_values( $columns ), fn( $n ) => $n > 1 ) )[0];
+			throw $fail( '42S21', 1060, "Duplicate column name '$twice'" );
+		}
+		if ( ! $foreign || $this->information_schema_builder->temporary_table_exists( $table ) ) {
+			return;
+		}
+		$catalog = function ( string $name ) {
+			return $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, $name ) );
+		};
+		$schema  = WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME;
+		foreach ( $foreign as list( $action, $def, $reference ) ) {
+			$from = array();
+			foreach ( $def->get_descendant_nodes( 'keyPart' ) as $part ) {
+				$from[] = $name_of( $part->get_first_child_node( 'identifier' ) );
+			}
+			foreach ( $from as $column ) {
+				if ( ! in_array( $column, $columns, true ) ) {
+					throw $fail( '42000', 1072, "Key column '$column' doesn't exist in table" );
+				}
+			}
+			$names  = $reference->get_first_child_node( 'tableRef' )->get_descendant_nodes( 'identifier' );
+			$parent = $this->unquote_sqlite_identifier( $this->translate( end( $names ) ) );
+			$self   = 0 === strcasecmp( $parent, $table );
+			$there  = $self ? $columns : $this->execute_sqlite_query(
+				'SELECT lower(column_name) FROM ' . $catalog( 'columns' ) . ' WHERE table_schema = ? AND table_name = ? COLLATE NOCASE',
+				array( $schema, $parent )
+			)->fetchAll( PDO::FETCH_COLUMN );
+			$list   = $reference->get_first_child_node( 'identifierListWithParentheses' );
+			$to     = array_map( $name_of, $list ? $list->get_descendant_nodes( 'identifier' ) : array() );
+			// A table that is not there has its own answer (pagefeather#5289).
+			if ( ! $there || ! $to ) {
+				continue;
+			}
+			$named = $action->get_first_descendant_node( 'constraintName' );
+			$named = $named ? $named->get_first_descendant_node( 'identifier' ) : null;
+			$named = $named ? $this->unquote_sqlite_identifier( $this->translate( $named ) ) : $table . '_ibfk';
+			foreach ( $to as $column ) {
+				if ( ! in_array( $column, $there, true ) ) {
+					throw $fail( 'HY000', 3734, "Failed to add the foreign key constraint. Missing column '$column' for constraint '$named' in the referenced table '$parent'" );
+				}
+			}
+			$wanted = $to;
+			sort( $wanted );
+			if ( $self ) {
+				$keys = array();
+				foreach ( $this->execute_sqlite_query(
+					'SELECT lower(index_name), lower(column_name) FROM ' . $catalog( 'statistics' ) . ' WHERE table_schema = ? AND table_name = ? COLLATE NOCASE AND non_unique = 0',
+					array( $schema, $table )
+				)->fetchAll( PDO::FETCH_NUM ) as list( $index, $column ) ) {
+					// A dropped column leaves the key, as in MySQL.
+					if ( ! isset( $gone[ $index ] ) && isset( $after[ $column ] ) ) {
+						$keys[ $index ][] = $after[ $column ];
+					}
+				}
+				$found = false;
+				foreach ( array_merge( array_values( $keys ), $unique ) as $key ) {
+					sort( $key );
+					$found = $found || $key === $wanted;
+				}
+			} else {
+				$found = $this->pf_has_unique_key( $parent, $to );
+			}
+			if ( ! $found ) {
+				throw $fail( 'HY000', 6125, "Failed to add the foreign key constraint. Missing unique key for constraint '$named' in the referenced table '$parent'" );
+			}
+		}
+	}
+
+	/**
 	 * pagefeather#5246: error 1452 before the first write, when the ALTER TABLE would leave a row with no parent: for a
 	 * foreign key that it adds, and for one that is there when it gives a column of the key a new definition.
 	 *
@@ -346,7 +496,7 @@ def once(old, new):
 
 
 VALIDATE = "\t\t\t$this->validate_foreign_key_references( $node );\n"
-once(VALIDATE, VALIDATE + "\t\t\t$this->pf_require_parents( $table_name, $node, $column_map ); // pagefeather#5246\n")
+once(VALIDATE, "\t\t\t$this->pf_require_key_targets( $table_name, $node, $column_map ); // pagefeather#5310\n" + VALIDATE + "\t\t\t$this->pf_require_parents( $table_name, $node, $column_map ); // pagefeather#5246\n")
 AT = "\t/**\n\t * Recreate an existing table using data in the information schema.\n"
 once(AT, METHODS + AT)
 io.open(eng, "w", encoding="utf-8").write(s)
