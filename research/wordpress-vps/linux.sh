@@ -42,7 +42,7 @@ curl -q -fsSL --retry 3 \
 printf '%s  %s\n' "$WP_CLI_SHA512" "$APP/wp-cli.phar" | sha512sum -c -
 
 cat >"$APP/Dockerfile" <<'DOCKERFILE'
-FROM php:8.3-fpm
+FROM php:8.3-fpm@sha256:e3bfbde2c74c0c75cf80ef90c1a6d4b7c7f782fd93e8a727435a20e9de2c1883
 RUN docker-php-ext-install mysqli opcache
 DOCKERFILE
 
@@ -66,7 +66,7 @@ NGINX
 cat >"$APP/compose.yaml" <<'COMPOSE'
 services:
   db:
-    image: mariadb:11.4
+    image: mariadb:11.4@sha256:2d8656065c956480df99c4ffb304ecf7e351195bff5b46ab8aefaad644dd36dd
     environment:
       MARIADB_DATABASE: wordpress
       MARIADB_USER: wp
@@ -90,7 +90,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
   web:
-    image: nginx:1.28-alpine
+    image: nginx:1.28-alpine@sha256:0dcc88822d45581e65ae329f8be769762bf628d3b2bb7d2a077d4aa5c98b30e3
     ports:
       - "127.0.0.1:8080:80"
     volumes:
@@ -116,15 +116,21 @@ find "$APP/wordpress" -type f -exec chmod 644 {} +
 cd "$APP"
 docker compose config --quiet
 docker compose up -d --build --wait
-docker compose exec -T php php /srv/wp-cli.phar config create \
-  --path=/var/www/html --dbname=wordpress --dbuser=wp --dbpass="$DB_PASSWORD" \
-  --dbhost=db --skip-check --allow-root
+if ! printf '%s\n' "$DB_PASSWORD" | docker compose exec -T php php /srv/wp-cli.phar config create \
+  --path=/var/www/html --dbname=wordpress --dbuser=wp --prompt=dbpass \
+  --dbhost=db --skip-check --allow-root >/dev/null 2>&1; then
+  echo 'WP-CLI config create failed' >&2
+  exit 1
+fi
 chown 33:33 "$APP/wordpress/wp-config.php"
 chmod 640 "$APP/wordpress/wp-config.php"
-docker compose exec -T php php /srv/wp-cli.phar core install \
+if ! printf '%s\n' "$ADMIN_PASSWORD" | docker compose exec -T php php /srv/wp-cli.phar core install \
   --path=/var/www/html --url=http://localhost:8080 --title='WordPress baseline' \
-  --admin_user=admin --admin_password="$ADMIN_PASSWORD" \
-  --admin_email=admin@example.invalid --skip-email --allow-root
+  --admin_user=admin --prompt=admin_password \
+  --admin_email=admin@example.invalid --skip-email --allow-root >/dev/null 2>&1; then
+  echo 'WP-CLI core install failed' >&2
+  exit 1
+fi
 
 curl -q -fsSL --max-time 20 http://127.0.0.1:8080/ -o /var/lib/pf-stock-wp/home.html
 grep -q 'WordPress baseline' /var/lib/pf-stock-wp/home.html

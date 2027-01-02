@@ -106,6 +106,7 @@ cat >"$JAIL_ROOT/usr/local/etc/mysql/my.cnf" <<'MYSQL_CONFIG'
 [mysqld]
 bind-address=127.0.0.1
 MYSQL_CONFIG
+chmod 644 "$JAIL_ROOT/usr/local/etc/mysql/my.cnf"
 
 if [ ! -f "$JAIL_ROOT/usr/local/etc/php-fpm.conf" ]; then
   cp "$JAIL_ROOT/usr/local/etc/php-fpm.conf.default" "$JAIL_ROOT/usr/local/etc/php-fpm.conf"
@@ -142,21 +143,30 @@ SQL
 
 jexec pfstock service php_fpm start
 jexec pfstock service nginx start
-jexec pfstock /usr/local/bin/php /root/wp-cli.phar config create \
+if ! printf '%s\n' "$DB_PASSWORD" | jexec pfstock /usr/local/bin/php /root/wp-cli.phar config create \
   --path=/usr/local/www/wordpress --dbname=wordpress --dbuser=wp \
-  --dbpass="$DB_PASSWORD" --dbhost=127.0.0.1 --skip-check --allow-root
+  --prompt=dbpass --dbhost=127.0.0.1 --skip-check --allow-root >/dev/null 2>&1; then
+  echo 'WP-CLI config create failed' >&2
+  exit 1
+fi
 chown 80:80 "$JAIL_ROOT/usr/local/www/wordpress/wp-config.php"
 chmod 640 "$JAIL_ROOT/usr/local/www/wordpress/wp-config.php"
-jexec pfstock /usr/local/bin/php /root/wp-cli.phar core install \
+if ! printf '%s\n' "$ADMIN_PASSWORD" | jexec pfstock /usr/local/bin/php /root/wp-cli.phar core install \
   --path=/usr/local/www/wordpress --url=http://localhost:8080 \
   --title='WordPress baseline' --admin_user=admin \
-  --admin_password="$ADMIN_PASSWORD" --admin_email=admin@example.invalid \
-  --skip-email --allow-root
+  --prompt=admin_password --admin_email=admin@example.invalid \
+  --skip-email --allow-root >/dev/null 2>&1; then
+  echo 'WP-CLI core install failed' >&2
+  exit 1
+fi
 
 fetch -o "$STATE/home.html" http://127.0.0.1:8080/
 grep -q 'WordPress baseline' "$STATE/home.html"
-fetch -o /dev/null http://127.0.0.1:8080/wp-login.php
-jexec pfstock /usr/local/bin/php -v | head -1 >"$STATE/versions"
+fetch -o /dev/null http://127.0.0.1:8080/wp-admin/
+sockstat -4 -l -P tcp -j pfstock >"$STATE/listeners"
+grep -Eq '(^|[[:space:]])127\.0\.0\.1:3306([[:space:]]|$)' "$STATE/listeners"
+jexec pfstock /usr/local/bin/php -v >"$STATE/php-version.txt"
+head -1 "$STATE/php-version.txt" >"$STATE/versions"
 jexec pfstock /usr/local/bin/mariadb --version >>"$STATE/versions"
 printf 'ready %s\n' "$(date -u +%FT%TZ)" >"$STATE/status"
 touch "$STATE/ready"

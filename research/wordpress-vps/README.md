@@ -11,7 +11,8 @@ Both sites use WordPress 7.2 and WP-CLI 2.12.0, with the byte checks pinned in
 FreeBSD arm runs all three services in one jail. The installed package and image
 patch versions can differ; each bootstrap writes them to
 `/var/db/pf-stock-wp/versions` on FreeBSD or `/var/lib/pf-stock-wp/versions` on
-Linux. This is a site setup trial, not a controlled benchmark.
+Linux. The Linux images use fixed `linux/amd64` manifest digests, resolved from
+Docker Hub on 2027-01-02. This is a site setup trial, not a controlled benchmark.
 
 ## Before a paid run
 
@@ -31,8 +32,9 @@ the state in a private, encrypted location and never commit or upload it.
 
 The shared Vultr firewall group has a sentinel rule for a documentation IP
 and port. An empty group allows all traffic, so the instance resources depend
-on this rule. IPv6 is disabled. There is no inbound SSH or HTTP listener from
-the network. Each site listens only at `http://127.0.0.1:8080/` on its own VPS.
+on this rule. IPv6 is disabled. The firewall admits no inbound SSH or HTTP
+connection from the network, although `sshd` may listen on each VPS. Each site
+listens only at `http://127.0.0.1:8080/` on its own VPS.
 Use the provider console to inspect the first boot result. A later access
 change must add a Cloudflare Tunnel and Access before remote use.
 
@@ -67,8 +69,9 @@ FreeBSD:
 ```sh
 cat /var/db/pf-stock-wp/status
 cat /var/db/pf-stock-wp/versions
+cat /var/db/pf-stock-wp/listeners
 fetch -o /dev/null http://127.0.0.1:8080/
-fetch -o /dev/null http://127.0.0.1:8080/wp-login.php
+fetch -o /dev/null http://127.0.0.1:8080/wp-admin/
 ```
 
 `status` must say `ready`. On a failure, the log is
@@ -96,6 +99,7 @@ nginx, PHP-FPM and MariaDB bind to loopback only. The FreeBSD base userland is
 downloaded for the host's 14.x release and checked against that release's
 manifest. That manifest comes from the same HTTPS server as the base archive.
 
-The scripts have only been checked with Terraform validation and shell syntax
-until a paid run proves first boot on both OS images. Record the exact run,
-results, and teardown in a new results file when that run happens.
+PR #5357 records a paid run of the initial scripts. Linux reached ready on its
+first boot. The FreeBSD script reached ready in a clean jail on the same VPS
+after three fixes. A fresh Terraform instance with the final FreeBSD script
+has not been tested. Record each later run, its result, and teardown separately.
