@@ -110,7 +110,7 @@ export function record(approach, page, r) {
 		colo: worker.colo, gateway: json(h['x-cold-gateway']), object: json(h['x-cold-object']),
 		boot: h['x-boot'] === undefined ? undefined : Number(h['x-boot']),
 		iso: approach === 'b' ? perf.iso : worker.iso, isoAgeS: perf.isoAgeS, rt: perf.rt,
-		memLive: perf.mem && perf.mem.memLive, retiredMem: perf.mem && perf.mem.retiredMem,
+		memLive: perf.mem?.runtimes?.memLive, retiredMem: perf.mem?.runtimes?.retiredMem,
 	};
 	if (text.includes(MEMORY_TEXT)) rec.failed = 'memory-reset';
 	else if (r.status !== 200) rec.failed = `status-${r.status}`;

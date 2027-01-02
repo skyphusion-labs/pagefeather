@@ -54,7 +54,7 @@ function world({ php = 20, isolate = 100, hook = () => {} } = {}) {
 			const text = '</html>';
 			const r = { at, totalMs: w.t - at, status: 200, raw: Buffer.from(text), headers: {
 				'x-boot': String(boot), 'x-cold-gateway': '{"nonce":"none","seq":1}', 'x-cold-object': JSON.stringify({ nonce: 'none', seq: s.seq, obj: `o-${name}`, build: 'b1' }),
-				'x-perf': JSON.stringify({ iso: `${name}-${s.k}`, rt: s.rt, mem: { memLive: 1 } }) } };
+				'x-perf': JSON.stringify({ iso: `${name}-${s.k}`, rt: s.rt, mem: { runtimes: { memLive: 1 } } }) } };
 			return hook(r, s, w, name) || r;
 		},
 	};

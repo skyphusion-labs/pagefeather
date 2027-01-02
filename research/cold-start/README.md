@@ -91,7 +91,7 @@ For each quiet-object sample, record `memLive` and `retiredMem`. They are in the
 
 Method corrections for a new isolate:
 
-- The normal deploy tool calls `/_install` and `/_activate`. Both start PHP before the first sample. Use a plain version upload instead.
+- The normal deploy tool calls `/_install` and `/_activate`. Both start PHP before the first sample. So use it one time, to set up the site. After that, each new-isolate sample comes from a plain version upload. "The order of steps for one site" below has the full order.
 - Cloudflare can delay a code update on a Durable Object by up to 300 s. Accept a sample only after the new nonce is read back.
 - The product does not report a nonce today. That needs a small test-only change, kept in this folder.
 
@@ -162,6 +162,12 @@ On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A co
 
 How the tools apply the rules, fixed before any result:
 
+- The order of steps for one site:
+  1. Run the deploy tool one time, with `OBSERVABILITY=full` and `THROWAWAY=1`. It sets up the site and turns its logs on.
+  2. Run `runner.mjs config` on the rendered config. Write the output to `runtime/wrangler.deploy.<name>-entry.toml`, because `deploy/wr` refuses other names.
+  3. Deploy that config with `deploy/wr`, with the operator token as the secret `SPIKE_TOKEN`. Use the same token for all copies.
+  4. Set the same admin password on all copies with `POST /_admin-password`. Try again until it works, because an object can keep the old code for some minutes.
+  5. Start the runner. Each new-isolate sample is then a new value of `COLD_NONCE`. This does not call `/_install` or `/_activate`, and the log settings stay on.
 - Deploy each site with `OBSERVABILITY=full` and `THROWAWAY=1` (`deploy/observability.sh`). The runner refuses a site without full invocation logs, and `OBSERVABILITY=1` is not enough: it leaves the invocation logs off.
 - Each site URL must be on the `workers.dev` subdomain of the named account. The runner reads the subdomain from Cloudflare and checks this before the first request, because each request carries the operator token.
 - A quiet sample does not count when the request before it failed, or had a recycle or reset marker.

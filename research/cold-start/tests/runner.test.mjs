@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
+import { createLedger } from '../../../runtime/mem-ledger.mjs'; // the product's own shape, so a change there fails here
 import { marked } from '../wrap.mjs';
 import { run, judge, record, request, login, plan, testConfig, checkSetup, cloudflare, kindsOf, main, Refusal, NONCE_WAIT_MS, QUIET_MS } from '../runner.mjs';
 
@@ -35,7 +36,7 @@ function world({ approach = 'b', lag = 0, hook = () => {} } = {}) {
 			const text = pathname === '/wp-content/index.php' ? '' : '<div id="wpadminbar"></div></html>';
 			const r = { at, totalMs, ttfbMs: 1, status: 200, raw: Buffer.from(text), bytes: text.length, headers: {
 				'x-boot': String(boot), 'x-cold-gateway': JSON.stringify({ nonce: s.nonce, seq: s.gw }), 'x-perf-worker': JSON.stringify({ colo: 'ORD', iso: s.iso }),
-				...(approach === 'b' ? { 'x-cold-object': JSON.stringify({ nonce: s.nonce, seq: s.seq }), 'x-perf': JSON.stringify({ iso: s.iso, isoAgeS: boot ? 2 : 9, rt: 1, mem: { memLive: 1, retiredMem: 0 } }) } : {}) } };
+				...(approach === 'b' ? { 'x-cold-object': JSON.stringify({ nonce: s.nonce, seq: s.seq }), 'x-perf': JSON.stringify({ iso: s.iso, isoAgeS: boot ? 2 : 9, rt: 1, mem: { runtimes: createLedger().runtimes(0, () => 0) } }) } : {}) } };
 			return hook(r, w, s) || r;
 		},
 	};
@@ -52,7 +53,7 @@ test('b-dosql: every kind reaches its count on both copies, and the copies alter
 	assert.deepEqual(reqs(w).filter((r) => r.kind === 'new').map((r) => r.copy), ['1', '2', '2', '1', '1', '2']);
 	assert.equal(new Set(w.sent.map((s) => s.u)).size, w.sent.length, 'each front page has its own nocache value');
 	assert.ok(w.sent.every((s) => s.o.headers['x-mem-ledger'] === '1' && !s.o.headers.cookie));
-	assert.ok(reqs(w).every((r) => r.memLive === 1 && r.retiredMem === 0 && r.load1 === 1));
+	assert.ok(reqs(w).every((r) => r.memLive === 0 && r.retiredMem === 0 && r.load1 === 1));
 });
 
 test('approach A has no quiet kind, and the start-only page has no warm samples', async () => {
