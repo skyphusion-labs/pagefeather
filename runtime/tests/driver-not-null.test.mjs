@@ -31,7 +31,7 @@ before(() => {
 	work = mkdtempSync(join(tmpdir(), 'not-null-'));
 	driver = join(work, 'patched');
 	without = join(work, 'without');
-	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => p !== 'patch-not-null.py')]]) {
+	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => p !== 'patch-not-null.py' && p !== 'patch-drop-add.py')]] /* patch-drop-add.py needs its text */) {
 		mkdirSync(to);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', to]).status, 0, 'cp -RL'); // as build.sh does
 		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(to, engineFile)]).status, 0, p);

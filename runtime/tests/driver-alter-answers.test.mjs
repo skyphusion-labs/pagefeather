@@ -1557,3 +1557,277 @@ test('#5274 native: a chain of CHANGE over the columns of one composite foreign 
 		assert.equal(recorded(a[1]), keys, statement);
 	}
 });
+
+// pagefeather#5311: DROP COLUMN a with ADD COLUMN a in one statement.
+// SHOW INDEX of t as { name: [columns, with a prefix length] }.
+async function keysOfT(mode, o) {
+	const [rows] = await run(mode, o, ['SHOW INDEX FROM t']);
+	const out = {};
+	for (const row of rows) {
+		const [, , name, , column, , , part] = Object.values(row);
+		(out[name] ??= []).push(part == null ? column : `${column}(${part})`);
+	}
+	return out;
+}
+const valuesOfT = (o, columns) => JSON.stringify(o.d.prepare(`SELECT ${columns} FROM t ORDER BY 1`).all().map((r) => Object.values(r)));
+const READDED = ['CREATE TABLE t (id int NOT NULL, a varchar(20), UserId int, KEY k0 (a(5)), KEY k1 (id, a))', "INSERT INTO t VALUES (1, 'x', 3)"];
+// [actions, keys afterwards]
+const KEPT_KEYS = [
+	['DROP COLUMN a, ADD COLUMN a varchar(20)', { k0: ['a(5)'], k1: ['id', 'a'] }],
+	['DROP A, ADD A varchar(20) FIRST', { k0: ['A(5)'], k1: ['id', 'A'] }],
+	['DROP a, ADD (a varchar(20), e int)', { k0: ['a(5)'], k1: ['id', 'a'] }],
+	['ADD KEY k (a), DROP a, ADD a varchar(20)', { k: ['a'], k0: ['a(5)'], k1: ['id', 'a'] }],
+	['CHANGE a b varchar(20), ADD a varchar(20), ADD KEY k (a)', { k: ['a'], k0: ['b(5)'], k1: ['id', 'b'] }],
+];
+// [actions, error] on READDED: refused before the first write.
+const NOT_THERE = [
+	['ADD KEY k (a), CHANGE a b varchar(20)', /1072 Key column 'a' doesn't exist/],
+	['ADD KEY k (id, UserId), DROP COLUMN UserId', /1072 Key column 'UserId' doesn't exist/],
+	['ADD PRIMARY KEY (UserId), DROP COLUMN UserId', /1072 Key column 'UserId' doesn't exist/],
+	['ADD FULLTEXT f (a), DROP a', /1072 Key column 'a' doesn't exist/],
+	['ADD KEY (nope)', /1072 Key column 'nope' doesn't exist/],
+	['ADD KEY k (a), CHANGE a b varchar(20), ADD COLUMN a varchar(20)', /1235 .*put the key last/],
+];
+const ROWS3 = 'INSERT INTO t (id) VALUES (1), (2), (3)';
+// [table, rows, actions, error or the keys afterwards]
+const NEW_VALUES = [
+	['id int NOT NULL, a int, KEY a (a)', ROWS3, 'DROP a, ADD a int UNIQUE', { a: ['a'], a_2: ['a'] }],
+	['id int NOT NULL, a int, KEY a (a)', ROWS3, 'DROP a, ADD a int NOT NULL UNIQUE', /1062 Duplicate entry '0' for key 'a_2'/],
+	['id int NOT NULL, a int, UNIQUE KEY u (a)', ROWS3, 'DROP a, ADD a int', { u: ['a'] }],
+	['id int NOT NULL, a int, UNIQUE KEY u (a)', ROWS3, 'DROP a, ADD a int NOT NULL', /1062 Duplicate entry '0' for key 'u'/],
+	['id int NOT NULL, a int, UNIQUE KEY u (a)', ROWS3, 'DROP a, ADD a int DEFAULT 7', /1062 Duplicate entry '7' for key 'u'/],
+	['id int NOT NULL, a int, UNIQUE KEY u (a)', 'INSERT INTO t VALUES (1, 1)', 'DROP a, ADD a int NOT NULL', { u: ['a'] }],
+	['id int NOT NULL, a int, UNIQUE KEY u (id, a)', ROWS3, 'DROP a, ADD a int NOT NULL', { u: ['id', 'a'] }],
+	['id int NOT NULL, v int, PRIMARY KEY (id)', 'INSERT INTO t VALUES (5, 1), (6, 2)', 'DROP id, ADD id int', /1062 Duplicate entry '0' for key 'PRIMARY'/],
+	['id int NOT NULL, v int, PRIMARY KEY (id)', 'INSERT INTO t VALUES (5, 1)', 'DROP id, ADD id int NULL', /1171 /],
+	['id int NOT NULL, v int, PRIMARY KEY (id)', 'INSERT INTO t VALUES (5, 1)', 'DROP id, ADD id int DEFAULT NULL', /1171 /],
+	['id int NOT NULL, v int, PRIMARY KEY (id)', 'INSERT INTO t VALUES (5, 1)', 'DROP id, ADD id int PRIMARY KEY', /1068 /],
+	['id int NOT NULL, v int NOT NULL, PRIMARY KEY (id, v)', 'INSERT INTO t VALUES (5, 1), (6, 2)', 'DROP id, ADD id int', { PRIMARY: ['id', 'v'] }],
+];
+// The texts and names that MySQL 8.4.13 gives.
+const TWO = 'INSERT INTO t (id) VALUES (1), (2)';
+const AS_MYSQL = [
+	['id int NOT NULL, a int, b int, UNIQUE KEY k (a, b)', 'INSERT INTO t VALUES (1, 1, 7), (2, 2, 7)', 'DROP a, ADD a int NOT NULL', /1062 Duplicate entry '0-7' for key 'k'/],
+	['id int NOT NULL, a varchar(9), UNIQUE KEY k (a)', TWO, 'DROP a, ADD a varchar(9) NOT NULL', /1062 Duplicate entry '' for key 'k'/],
+	['id int NOT NULL, a int, UNIQUE KEY k (a)', TWO, 'DROP a, ADD a int DEFAULT 5', /1062 Duplicate entry '5' for key 'k'/],
+	['id int NOT NULL, a int, UNIQUE KEY a (a)', TWO, 'DROP KEY a, DROP a, ADD a int UNIQUE', /1235 .*a UNIQUE column, DROP INDEX, and a column drop/],
+	['id int NOT NULL, a int, KEY a (a)', TWO, 'DROP KEY a, ADD UNIQUE (a)', { a: ['a'] }],
+	// A kept prefix: 1089 when the new column cannot have it.
+	['id int NOT NULL, a varchar(50), KEY k (a(20))', TWO, 'DROP a, ADD a varchar(10)', /1089 Incorrect prefix key/],
+	['id int NOT NULL, a varchar(50), UNIQUE KEY k (a(20))', TWO, 'DROP a, ADD a varchar(10)', /1089 Incorrect prefix key/],
+	['id int NOT NULL, a varchar(50), KEY k (a(20))', TWO, 'DROP a, ADD a int', /1089 Incorrect prefix key/],
+	['id int NOT NULL, a varchar(50), KEY k (a(20))', TWO, 'DROP a, ADD a varchar(20)', { k: ['a'] }],
+	['id int NOT NULL, a varchar(50), KEY k (a(20))', TWO, 'DROP a, ADD a text', { k: ['a(20)'] }],
+	['id int NOT NULL, a varchar(50), KEY k (a)', TWO, 'DROP a, ADD a text', { k: ['a(50)'] }],
+	['id int NOT NULL, a varchar(50), KEY k (a(20))', TWO, 'DROP KEY k, DROP a, ADD a int', {}],
+	// An expression default under a unique key. MySQL 8.4 answers 1062, or 1674 for uuid().
+	['id int NOT NULL, a int, UNIQUE KEY u (a)', 'INSERT INTO t VALUES (1, 1)', 'DROP a, ADD a int DEFAULT (1+1)', { u: ['a'] }],
+	['id int NOT NULL, a int, UNIQUE KEY u (id, a)', TWO, 'DROP a, ADD a int DEFAULT (1+1)', { u: ['id', 'a'] }],
+];
+// [actions]: two rows and an expression default. One write for each statement refuses first; a list is taken back.
+const COMPUTED = ['DROP a, ADD a int DEFAULT (1+1)', 'DROP a, ADD a int NOT NULL DEFAULT (1+1)'];
+// The forms that number the rows again. They have DROP PRIMARY KEY.
+const NUMBERED = [
+	'DROP PRIMARY KEY, DROP id, ADD id int NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST',
+	'DROP PRIMARY KEY, DROP id, ADD id int NOT NULL AUTO_INCREMENT FIRST, ADD PRIMARY KEY (id)',
+];
+const REFERRED = [
+	'CREATE TABLE p (id int NOT NULL PRIMARY KEY, w int)', 'INSERT INTO p VALUES (1, 1)',
+	'CREATE TABLE t (x int, a int, CONSTRAINT f FOREIGN KEY (a) REFERENCES p (id))', 'INSERT INTO t VALUES (1, 1)',
+];
+for (const mode of ['list', 'plain']) {
+	test(`#5311: a column that a statement drops and adds again keeps its keys (${mode})`, { skip, timeout: 300000 }, async () => {
+		for (const [actions, keys] of KEPT_KEYS) {
+			const o = await checked(mode, READDED);
+			ok(await run(mode, o, [`ALTER TABLE t ${actions}`]));
+			assert.deepEqual(await keysOfT(mode, o), keys, actions);
+			assert.equal(valuesOfT(o, 'id, UserId'), '[[1,3]]', actions);
+			// The record is whole: the next ALTER TABLE keeps the keys.
+			ok(await run(mode, o, ['ALTER TABLE t ADD z int', "INSERT INTO t (id, a) VALUES (2, 'y')"]));
+			assert.deepEqual(await keysOfT(mode, o), keys, actions);
+			assert.equal(indexed(o, 't').split(') ').length, Object.keys(keys).length, actions);
+		}
+	});
+
+	test(`#5311: a key on a column that the table will not have is refused before the first write (${mode})`, { skip, timeout: 300000 }, async () => {
+		const o = await checked(mode, READDED);
+		const before = whole(o);
+		for (const [actions, error] of NOT_THERE) {
+			const [a] = await run(mode, o, [`ALTER TABLE t ${actions}`]);
+			assert.match(String(a), error, actions);
+			assert.deepEqual(whole(o), before, actions);
+		}
+	});
+
+	test(`#5311: unique and primary keys see the values of the new column (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [table, rows, actions, want] of NEW_VALUES) {
+			const o = await checked(mode, [`CREATE TABLE t (${table})`, rows]);
+			const before = whole(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t ${actions}`]);
+			if (want instanceof RegExp) {
+				assert.match(String(a), want, `${table}: ${actions}`);
+				assert.deepEqual(whole(o), before, `${table}: ${actions}`);
+				continue;
+			}
+			ok([a]);
+			assert.deepEqual(await keysOfT(mode, o), want, `${table}: ${actions}`);
+		}
+	});
+
+	test(`#5311: error texts, key names and prefixes are as in MySQL (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [table, rows, actions, want] of AS_MYSQL) {
+			const o = await checked(mode, [`CREATE TABLE t (${table})`, rows]);
+			const before = whole(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t ${actions}`]);
+			if (want instanceof RegExp) {
+				assert.match(String(a), want, `${table}: ${actions}`);
+				assert.deepEqual(whole(o), before, `${table}: ${actions}`);
+				continue;
+			}
+			ok([a]);
+			assert.deepEqual(await keysOfT(mode, o), want, `${table}: ${actions}`);
+		}
+	});
+
+	test(`#5311: an expression default under a kept unique key leaves nothing behind (${mode})`, { skip, timeout: 300000 }, async () => {
+		for (const actions of COMPUTED) {
+			const o = await checked(mode, ['CREATE TABLE t (id int NOT NULL, a int, UNIQUE KEY u (a))', 'INSERT INTO t VALUES (1, 1), (2, 2)']);
+			const before = whole(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t ${actions}`]);
+			assert.match(String(a), mode === 'plain' ? /1235 .*expression default/ : /1062|UNIQUE constraint/, actions);
+			assert.deepEqual(whole(o), before, actions);
+		}
+	});
+
+	test(`#5311: one row of a primary key that is added again gets 0 (${mode})`, { skip }, async () => {
+		const o = await checked(mode, ['CREATE TABLE t (id int NOT NULL, v int, PRIMARY KEY (id))', 'INSERT INTO t VALUES (5, 1)']);
+		ok(await run(mode, o, ['ALTER TABLE t DROP id, ADD id int']));
+		assert.equal(valuesOfT(o, 'id, v'), '[[0,1]]');
+		assert.deepEqual(await keysOfT(mode, o), { PRIMARY: ['id'] });
+		const [a] = await run(mode, o, ['INSERT INTO t (id, v) VALUES (NULL, 2)']);
+		assert.ok(!Array.isArray(a), 'the column is NOT NULL');
+	});
+
+	test(`#5311: DROP PRIMARY KEY with a column that numbers the rows again (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const actions of NUMBERED) {
+			for (const count of [0, 1, 3]) {
+				const rows = [1, 2, 3].slice(0, count).map((n) => `INSERT INTO t (v) VALUES (${n * 10})`);
+				const o = await checked(mode, ['CREATE TABLE t (id int NOT NULL AUTO_INCREMENT, v int, PRIMARY KEY (id))', ...rows]);
+				ok(await run(mode, o, [`ALTER TABLE t ${actions}`, 'INSERT INTO t (v) VALUES (99)']));
+				assert.deepEqual(await keysOfT(mode, o), { PRIMARY: ['id'] }, `${count}: ${actions}`);
+				const ids = o.d.prepare('SELECT id FROM t').all().map((r) => r.id);
+				assert.equal(new Set(ids).size, count + 1, `${count}: ${actions}`);
+			}
+		}
+	});
+
+	test(`#5311: a column of a foreign key cannot be dropped and added again (${mode})`, { skip, timeout: 300000 }, async () => {
+		const o = await checked(mode, REFERRED);
+		const before = whole(o);
+		for (const checks of [1, 0]) {
+			for (const [statement, error] of [['ALTER TABLE t DROP a, ADD a int', /1828 /], ['ALTER TABLE p DROP id, ADD id int', /1829 /]]) {
+				const [, a] = await run(mode, o, [`SET FOREIGN_KEY_CHECKS = ${checks}`, statement]);
+				assert.match(String(a), error, `${checks}: ${statement}`);
+				assert.deepEqual(whole(o), before, `${checks}: ${statement}`);
+			}
+		}
+		const keys = await keysOfT(mode, o);
+		ok(await run(mode, o, ['ALTER TABLE t DROP FOREIGN KEY f, DROP a, ADD a int']));
+		assert.equal(held(o), '');
+		assert.deepEqual(await keysOfT(mode, o), keys);
+	});
+}
+
+// A column of the final primary key is NOT NULL, also for the unique keys that use it.
+const IN_PK = (type, more) => `id int NOT NULL, a ${type} NOT NULL, ${more}`;
+const PAIR = 'INSERT INTO t VALUES (1, 1), (2, 2)';
+const FINAL_KEY = [
+	['id int NOT NULL, a int NOT NULL, b int NOT NULL, PRIMARY KEY (id, a), UNIQUE KEY k (b, a)', 'INSERT INTO t VALUES (1, 1, 1), (2, 2, 1)', 'DROP a, ADD a int', /1062 Duplicate entry '1-0' for key 'k'/],
+	[IN_PK('int', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), PAIR, 'DROP a, ADD a int', /1062 Duplicate entry '0' for key 'k'/],
+	[IN_PK('varchar(20)', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), PAIR, 'DROP a, ADD a varchar(20)', /1062 Duplicate entry '' for key 'k'/],
+	['a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v)', PAIR, 'DROP a, ADD a int UNIQUE', /1062 Duplicate entry '0' for key 'a'/],
+	['a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v)', PAIR, 'DROP a, ADD a int, ADD UNIQUE z (a)', /1062 Duplicate entry '0' for key 'z'/],
+	['id int NOT NULL, a int, UNIQUE KEY k (a)', PAIR, 'DROP a, ADD a int, ADD PRIMARY KEY (id, a)', /1062 Duplicate entry '0' for key 'k'/],
+	['b int NOT NULL, a int NOT NULL, PRIMARY KEY (a), UNIQUE KEY k (a)', PAIR, 'DROP PRIMARY KEY, DROP a, ADD a int, ADD PRIMARY KEY (b, a)', /1062 Duplicate entry '0' for key 'k'/],
+	// An old fault of main: the new column x is no column of the statement's DROP, so the text has no value.
+	['id int NOT NULL, PRIMARY KEY (id)', 'INSERT INTO t VALUES (1), (2)', 'ADD x int, DROP PRIMARY KEY, ADD PRIMARY KEY (id, x), ADD UNIQUE KEY u (x)', /1062 Duplicate entry '' for key 'u'/],
+	[IN_PK('int', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), 'INSERT INTO t VALUES (1, 1)', 'DROP a, ADD a int', { k: ['a'], PRIMARY: ['id', 'a'] }],
+	[IN_PK('int', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), PAIR, 'DROP PRIMARY KEY, DROP a, ADD a int', { k: ['a'] }],
+];
+for (const mode of ['list', 'plain']) {
+	test(`#5311: a unique key sees a column of the final primary key as NOT NULL (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [table, rows, actions, want] of FINAL_KEY) {
+			const o = await checked(mode, [`CREATE TABLE t (${table})`, rows]);
+			const before = whole(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t ${actions}`]);
+			if (want instanceof RegExp) {
+				assert.match(String(a), want, `${table}: ${actions}`);
+				assert.deepEqual(whole(o), before, `${table}: ${actions}`);
+				continue;
+			}
+			ok([a]);
+			assert.deepEqual(await keysOfT(mode, o), want, `${table}: ${actions}`);
+		}
+	});
+}
+
+// [primary key, rows, default, true when one write for each statement refuses it with 1235]
+const KEPT_PRIMARY = [
+	['a', '(1, 10), (2, 20)', '(1+1)', true],
+	['a, v', '(1, 10), (2, 10)', '(1+1)', true],
+	['a', '(1, 10)', '(NULL)', true],
+	['a, v', '(1, 10), (2, 20)', '(NULL)', true],
+	['a', '', '(1+1)', false],
+	['a', '', '(NULL)', false],
+	['a', '(1, 10)', '(1+1)', false],
+	['a, v', '(1, 10), (2, 20)', '(1+1)', false],
+];
+for (const mode of ['list', 'plain']) {
+	test(`#5311: an expression default in the kept primary key leaves nothing behind (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [key, rows, value, refused] of KEPT_PRIMARY) {
+			const what = `PRIMARY KEY (${key}), rows ${rows}, DEFAULT ${value}`;
+			const o = await checked(mode, [`CREATE TABLE t (a int NOT NULL, v int NOT NULL, PRIMARY KEY (${key}))`, ...(rows ? [`INSERT INTO t VALUES ${rows}`] : [])]);
+			const before = whole(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t DROP a, ADD a int DEFAULT ${value}`]);
+			if (refused) {
+				assert.ok(!Array.isArray(a), what);
+				if (mode === 'plain') assert.match(String(a), /1235 .*expression default/, what);
+				assert.deepEqual(whole(o), before, what);
+			} else {
+				ok([a]);
+			}
+			ok(await run(mode, o, ['INSERT INTO t (a, v) VALUES (77, 77)']));
+		}
+	});
+}
+
+// The native mode keeps nothing from one run() to the next, so each case is one run.
+test('#5311 native: the final primary key and the kept one are checked too', { skip, timeout: 600000 }, async () => {
+	const all = 'SELECT * FROM t';
+	const index = 'SHOW INDEX FROM t';
+	const cases = [
+		...FINAL_KEY.map(([table, rows, actions, want]) => [table, rows, actions, want]),
+		...KEPT_PRIMARY.map(([key, rows, value, refused]) => [`a int NOT NULL, v int NOT NULL, PRIMARY KEY (${key})`, rows && `INSERT INTO t VALUES ${rows}`, `DROP a, ADD a int DEFAULT ${value}`, refused ? false : null]),
+	];
+	for (const [table, rows, actions, want] of cases) {
+		const what = `${table}: ${rows}: ${actions}`;
+		const [, , held, indexes, answer, after, kept] = await run('native', openObject(false), [`CREATE TABLE t (${table})`, rows || all, all, index, `ALTER TABLE t ${actions}`, all, index]);
+		if (want === false || want instanceof RegExp) {
+			assert.ok(!Array.isArray(answer), what);
+			if (want) assert.match(String(answer), want, what);
+			assert.deepEqual([after, kept], [held, indexes], what);
+		} else {
+			ok([answer, after, kept]);
+		}
+	}
+});
+
+test('#5311 native: keys stay on a column that is added again, and 1072 comes before the first write', { skip, timeout: 300000 }, async () => {
+	const show = 'SHOW INDEX FROM t';
+	const answers = await run('native', openObject(false), [...READDED, 'ALTER TABLE t DROP a, ADD a varchar(20)', show, 'ALTER TABLE t ADD KEY (id), DROP COLUMN id', show]);
+	const [, , added, kept, refused, after] = answers;
+	ok([added, kept, after]);
+	assert.deepEqual(kept.map((r) => `${Object.values(r)[2]}.${Object.values(r)[4]}`).sort(), ['k0.a', 'k1.a', 'k1.id']);
+	assert.match(String(refused), /1072 /);
+	assert.deepEqual(after, kept);
+});

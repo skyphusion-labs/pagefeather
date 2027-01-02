@@ -38,7 +38,8 @@ before(() => {
 	};
 	driver = make('patched', patches);
 	// patch-not-null.py refuses a NULL that the older driver took, so the older driver is without it too.
-	older = make('older', patches.filter((p) => p !== 'patch-unique-keys.py' && p !== 'patch-not-null.py'));
+	// patch-drop-add.py needs the text of both.
+	older = make('older', patches.filter((p) => p !== 'patch-unique-keys.py' && p !== 'patch-not-null.py' && p !== 'patch-drop-add.py'));
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 

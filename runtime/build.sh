@@ -199,6 +199,8 @@ python3 php/patch-key-case.py "$wp/wp-content/plugins/sqlite-database-integratio
 python3 php/patch-hex-default.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5194: SET FOREIGN_KEY_CHECKS = 0.
 python3 php/patch-fk-checks.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5311: a column that one ALTER TABLE drops and adds again keeps its keys.
+python3 php/patch-drop-add.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5264: ALTER TABLE goes to D1 as one list. Last: it wraps what the other patches made.
 python3 php/patch-plan.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi

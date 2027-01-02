@@ -957,3 +957,114 @@ test('Bunny Database: a lost answer is error 2013, the batch is sent once, and t
 	assert.ok(o.d.prepare('SELECT w FROM t').all().length, 'the change was done');
 	o.close();
 });
+
+// pagefeather#5311: the record of a column that is dropped and added again is planned on the copy.
+test('DROP COLUMN with ADD COLUMN of the same name keeps the keys, in one batch as one by one', { skip }, async () => {
+	const extra = ['CREATE TABLE r (id int NOT NULL, a int, v int, PRIMARY KEY (id), KEY k0 (a), KEY k1 (v, a))', 'INSERT INTO r VALUES (5, 2, 3)'];
+	const keys = (o) => o.d.prepare("SELECT index_name AS n, column_name AS c FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 'r' ORDER BY index_name, seq_in_index").all().map((r) => `${r.n}.${r.c}`).join(' ');
+	for (const [sql, want] of [
+		['ALTER TABLE r DROP a, ADD a int', 'k0.a k1.v k1.a PRIMARY.id'],
+		['ALTER TABLE r DROP id, ADD id int', 'k0.a k1.v k1.a PRIMARY.id'],
+		['ALTER TABLE r DROP PRIMARY KEY, DROP id, ADD id int NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST', 'k0.a k1.v k1.a PRIMARY.id'],
+		['ALTER TABLE r ADD KEY k2 (a), CHANGE a b int, ADD a int', null],
+	]) {
+		const one = await site(extra);
+		const plain = await run(one, [sql], { mode: 'plain' });
+		const two = await site(extra);
+		const old = dump(two);
+		const batch = await run(two, [sql]);
+		assert.deepEqual(batch.results, plain.results, sql);
+		assert.equal(batch.results[0].ok, want !== null, sql);
+		assert.deepEqual(dump(two), want === null ? old : dump(one), sql);
+		assert.deepEqual(two.alone.filter((s) => !/^\s*(SELECT|PRAGMA)\b/i.test(s)), [], sql + ': no write outside the batch');
+		if (want !== null) assert.equal(keys(two), want, sql);
+		one.close();
+		two.close();
+	}
+});
+
+test('a refused DROP with ADD of a key column leaves nothing behind, in one batch and one by one', { skip }, async () => {
+	const unique = ['CREATE TABLE r (id int NOT NULL, a int, UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 1), (2, 2)'];
+	const primary = ['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a))', 'INSERT INTO r VALUES (1, 10), (2, 20)'];
+	const both = ['CREATE TABLE r (id int NOT NULL, a int NOT NULL, PRIMARY KEY (id, a), UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 1), (2, 2)'];
+	const computed = 'ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)';
+	for (const [extra, sql, errors] of [
+		[unique, computed, { batch: /1062|UNIQUE constraint/, plain: /1235/ }],
+		[primary, computed, { batch: /1062|UNIQUE constraint/, plain: /1235/ }],
+		[both, 'ALTER TABLE r DROP a, ADD a int', { batch: /1062/, plain: /1062/ }],
+	]) {
+		for (const [mode, error] of Object.entries(errors)) {
+			const o = await site(extra);
+			const old = dump(o);
+			const answer = await run(o, [sql], { mode });
+			assert.equal(answer.results[0].ok, false, `${mode}: ${extra[0]}`);
+			assert.match(JSON.stringify(answer.results[0]), error, `${mode}: ${extra[0]}`);
+			assert.deepEqual(dump(o), old, `${mode}: ${extra[0]}`);
+			if (mode === 'batch') assert.deepEqual(o.alone.filter((x) => !/^\s*(SELECT|PRAGMA)\b/i.test(x)), [], 'no write outside the batch');
+			o.close();
+		}
+	}
+});
+
+// pagefeather#5311: Bunny Database sends the ALTER TABLE as one batch.
+const recordedKeys = (o) => o.d.prepare("SELECT index_name AS n, column_name AS c FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 'r' ORDER BY index_name, seq_in_index").all().map((r) => `${r.n}.${r.c}`).join(' ');
+
+test('Bunny Database: a re-added key column that makes two rows equal gives error 1062, and nothing is sent', { skip }, async () => {
+	for (const create of [
+		'CREATE TABLE r (id int NOT NULL, a int NOT NULL, UNIQUE KEY u (a))',
+		'CREATE TABLE r (id int NOT NULL, a int NOT NULL, PRIMARY KEY (id, a), UNIQUE KEY u (a))',
+	]) {
+		const o = await bunnySite([create, 'INSERT INTO r VALUES (1, 1), (2, 2)']);
+		const old = dump(o);
+		const r = await bunny(o, ['ALTER TABLE r DROP a, ADD a int NOT NULL']);
+		assert.equal(r.results[0].info?.[1][1], 1062, create + ': ' + r.results[0].error);
+		assert.equal(o.batches.length, 0, create);
+		assert.deepEqual(dump(o), old, create);
+		o.close();
+	}
+});
+
+test('Bunny Database: an expression default under a kept key that the other columns cannot tell apart leaves nothing behind', { skip }, async () => {
+	for (const [create, rows] of [
+		['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a))', 'INSERT INTO r VALUES (1, 10), (2, 20)'],
+		['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v))', 'INSERT INTO r VALUES (1, 10), (2, 10)'],
+		['CREATE TABLE r (a int, v int NOT NULL, UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 10), (2, 20)'],
+		['CREATE TABLE r (a int, v int NOT NULL, UNIQUE KEY u (a, v))', 'INSERT INTO r VALUES (1, 10), (2, 10)'],
+	]) {
+		const o = await bunnySite([create, rows]);
+		const old = dump(o);
+		const r = await bunny(o, ['ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)']);
+		// The values are not known before the batch, so the copy in it stops on the key. The batch answers with the
+		// error of the database, which the driver gives as 1105.
+		assert.equal(r.results[0].info?.[1][1], 1105, create + ': ' + r.results[0].error);
+		assert.match(r.results[0].error, /UNIQUE constraint failed/, create);
+		assert.equal(o.batches.length, 1, create);
+		assert.deepEqual(dump(o), old, create);
+		assert.equal(o.keys(), 1, create);
+		o.close();
+	}
+});
+
+test('Bunny Database: an expression default under a kept key works when the other columns tell the rows apart', { skip }, async () => {
+	for (const [create, keys] of [
+		['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v))', 'PRIMARY.a PRIMARY.v'],
+		['CREATE TABLE r (a int, v int NOT NULL, UNIQUE KEY u (a, v))', 'u.a u.v'],
+	]) {
+		const extra = [create, 'INSERT INTO r VALUES (1, 10), (2, 20)'];
+		const sql = 'ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)';
+		const one = await bunnySite(extra);
+		const plain = await bunny(one, [sql], 'plain');
+		const two = await bunnySite(extra);
+		const batch = await bunny(two, [sql]);
+		assert.equal(batch.results[0].ok, true, create + ': ' + batch.results[0].error);
+		assert.deepEqual(batch.results, plain.results, create);
+		assert.deepEqual(dump(two), dump(one), create);
+		assert.equal(two.batches.length, 1, create);
+		assert.deepEqual(two.d.prepare('SELECT a, v FROM r ORDER BY v').all().map((r) => [r.a, r.v]), [[2, 10], [2, 20]], create);
+		assert.equal(recordedKeys(two), keys, create);
+		// The key is there in the table too.
+		assert.throws(() => two.d.exec('INSERT INTO r (a, v) VALUES (2, 10)'), /UNIQUE constraint failed/, create);
+		one.close();
+		two.close();
+	}
+});

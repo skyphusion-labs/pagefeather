@@ -27,8 +27,8 @@ const drivers = {};
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'column-keys-'));
-	// patch-charset.py and patch-unique-keys.py need the text of the patch that the control leaves out, so it leaves them out too.
-	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => !['patch-column-keys.py', 'patch-charset.py', 'patch-unique-keys.py'].includes(p))]]) {
+	// patch-charset.py, patch-unique-keys.py and patch-drop-add.py need the text of the patch that the control leaves out, so it leaves them out too.
+	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => !['patch-column-keys.py', 'patch-charset.py', 'patch-unique-keys.py', 'patch-drop-add.py'].includes(p))]]) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL'); // as build.sh does
