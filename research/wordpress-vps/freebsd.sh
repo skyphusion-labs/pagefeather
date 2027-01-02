@@ -1,0 +1,161 @@
+#!/bin/sh
+# Vultr FreeBSD 14 boot script. Stock WordPress in one jail, #5356.
+set -eu
+umask 077
+
+STATE=/var/db/pf-stock-wp
+mkdir -p "$STATE"
+if [ -f "$STATE/ready" ]; then
+  exit 0
+fi
+if [ -f "$STATE/status" ]; then
+  printf 'Previous bootstrap stopped before ready. Inspect %s and the log.\n' "$STATE/status" >&2
+  exit 1
+fi
+exec >>/var/log/pf-stock-wp-bootstrap.log 2>&1
+on_exit() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'failed rc=%s\n' "$rc" >"$STATE/status"
+  fi
+}
+trap on_exit EXIT
+printf 'started %s\n' "$(date -u +%FT%TZ)" >"$STATE/status"
+
+WP_VERSION=7.2
+WP_SHA1=9f3496c6e1d8f6a7d7fe14fffaf9d67af2cb8e17
+WP_CLI_VERSION=2.12.0
+WP_CLI_SHA512=be928f6b8ca1e8dfb9d2f4b75a13aa4aee0896f8a9a0a1c45cd5d2c98605e6172e6d014dda2e27f88c98befc16c040cbb2bd1bfa121510ea5cdf5f6a30fe8832
+JAIL_ROOT=/usr/local/jails/pfstock
+DIST=$(mktemp -d /var/tmp/pf-stock-dist.XXXXXX)
+trap 'on_exit; rm -rf "$DIST"' EXIT
+
+release=$(freebsd-version -u | sed 's/-p[0-9][0-9]*$//')
+case "$release" in
+  14.*-RELEASE) ;;
+  *) echo "FreeBSD 14 release required, got $release" >&2; exit 2 ;;
+esac
+base_url="https://download.freebsd.org/releases/amd64/amd64/$release"
+fetch -o "$DIST/MANIFEST" "$base_url/MANIFEST"
+fetch -o "$DIST/base.txz" "$base_url/base.txz"
+want=$(awk -F '\t' '$1 == "base.txz" { print $2 }' "$DIST/MANIFEST")
+[ "${#want}" -eq 64 ] || { echo 'bad base.txz manifest digest' >&2; exit 2; }
+[ "$(sha256 -q "$DIST/base.txz")" = "$want" ] || { echo 'base.txz digest mismatch' >&2; exit 2; }
+mkdir -p "$JAIL_ROOT"
+tar -xpf "$DIST/base.txz" -C "$JAIL_ROOT"
+cp /etc/resolv.conf "$JAIL_ROOT/etc/resolv.conf"
+mkdir -p "$JAIL_ROOT/usr/local/www"
+
+cat >/etc/jail.conf <<'JAIL_CONFIG'
+pfstock {
+    path = "/usr/local/jails/pfstock";
+    host.hostname = "pfstock.local";
+    ip4 = inherit;
+    mount.devfs;
+    exec.start = "/bin/sh /etc/rc";
+    exec.stop = "/bin/sh /etc/rc.shutdown";
+}
+JAIL_CONFIG
+sysrc jail_enable=YES
+sysrc jail_list=pfstock
+service jail onestart pfstock
+
+ASSUME_ALWAYS_YES=yes pkg -j pfstock install -y nginx php83 php83-mysqli php83-mbstring \
+  php83-curl php83-gd php83-zip php83-xml php83-phar \
+  mariadb114-server mariadb114-client unzip
+
+fetch -o "$DIST/wordpress.zip" "https://wordpress.org/wordpress-$WP_VERSION.zip"
+fetch -o "$DIST/wordpress.zip.sha1" "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1"
+[ "$(cat "$DIST/wordpress.zip.sha1")" = "$WP_SHA1" ]
+[ "$(sha1 -q "$DIST/wordpress.zip")" = "$WP_SHA1" ]
+unzip -q "$DIST/wordpress.zip" -d "$JAIL_ROOT/usr/local/www"
+chown -R 80:80 "$JAIL_ROOT/usr/local/www/wordpress"
+
+fetch -o "$JAIL_ROOT/root/wp-cli.phar" \
+  "https://github.com/wp-cli/wp-cli/releases/download/v$WP_CLI_VERSION/wp-cli-$WP_CLI_VERSION.phar"
+[ "$(sha512 -q "$JAIL_ROOT/root/wp-cli.phar")" = "$WP_CLI_SHA512" ] || {
+  echo 'WP-CLI digest mismatch' >&2
+  exit 2
+}
+
+cat >"$JAIL_ROOT/usr/local/etc/nginx/nginx.conf" <<'NGINX'
+user www;
+worker_processes auto;
+events { worker_connections 1024; }
+http {
+    include mime.types;
+    server {
+        listen 127.0.0.1:8080;
+        server_name _;
+        root /usr/local/www/wordpress;
+        index index.php;
+        location / { try_files $uri $uri/ /index.php?$args; }
+        location ~ \.php$ {
+            try_files $uri =404;
+            include fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+            fastcgi_pass 127.0.0.1:9000;
+        }
+        location ~ /\. { deny all; }
+    }
+}
+NGINX
+
+cat >"$JAIL_ROOT/usr/local/etc/mysql/my.cnf" <<'MYSQL_CONFIG'
+[mysqld]
+bind-address=127.0.0.1
+MYSQL_CONFIG
+
+if [ ! -f "$JAIL_ROOT/usr/local/etc/php-fpm.conf" ]; then
+  cp "$JAIL_ROOT/usr/local/etc/php-fpm.conf.default" "$JAIL_ROOT/usr/local/etc/php-fpm.conf"
+fi
+if [ ! -f "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf" ]; then
+  cp "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf.default" "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf"
+fi
+sed -i '' 's/^listen = .*/listen = 127.0.0.1:9000/' \
+  "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf"
+if [ ! -f "$JAIL_ROOT/usr/local/etc/php.ini" ]; then
+  cp "$JAIL_ROOT/usr/local/etc/php.ini-production" "$JAIL_ROOT/usr/local/etc/php.ini"
+fi
+cat >>"$JAIL_ROOT/etc/rc.conf" <<'JAIL_RC'
+mysql_enable="YES"
+php_fpm_enable="YES"
+nginx_enable="YES"
+JAIL_RC
+
+DB_PASSWORD=$(openssl rand -hex 24)
+ADMIN_PASSWORD=$(openssl rand -hex 24)
+printf 'ADMIN_USER=admin\nADMIN_PASSWORD=%s\n' "$ADMIN_PASSWORD" \
+  >/root/pf-stock-wp-admin.env
+chmod 600 /root/pf-stock-wp-admin.env
+
+jexec pfstock service mysql-server start
+jexec pfstock mariadb -u root <<SQL
+CREATE DATABASE wordpress CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'wp'@'127.0.0.1' IDENTIFIED BY '$DB_PASSWORD';
+CREATE USER 'wp'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
+GRANT ALL PRIVILEGES ON wordpress.* TO 'wp'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON wordpress.* TO 'wp'@'localhost';
+FLUSH PRIVILEGES;
+SQL
+
+jexec pfstock service php-fpm start
+jexec pfstock service nginx start
+jexec pfstock php /root/wp-cli.phar config create \
+  --path=/usr/local/www/wordpress --dbname=wordpress --dbuser=wp \
+  --dbpass="$DB_PASSWORD" --dbhost=127.0.0.1 --skip-check --allow-root
+chown 80:80 "$JAIL_ROOT/usr/local/www/wordpress/wp-config.php"
+chmod 640 "$JAIL_ROOT/usr/local/www/wordpress/wp-config.php"
+jexec pfstock php /root/wp-cli.phar core install \
+  --path=/usr/local/www/wordpress --url=http://localhost:8080 \
+  --title='WordPress baseline' --admin_user=admin \
+  --admin_password="$ADMIN_PASSWORD" --admin_email=admin@example.invalid \
+  --skip-email --allow-root
+
+fetch -o "$STATE/home.html" http://127.0.0.1:8080/
+grep -q 'WordPress baseline' "$STATE/home.html"
+fetch -o /dev/null http://127.0.0.1:8080/wp-login.php
+jexec pfstock php -v | head -1 >"$STATE/versions"
+jexec pfstock mariadb --version >>"$STATE/versions"
+printf 'ready %s\n' "$(date -u +%FT%TZ)" >"$STATE/status"
+touch "$STATE/ready"
