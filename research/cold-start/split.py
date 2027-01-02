@@ -272,14 +272,13 @@ def split(runs):
     if len(runs) == 2:
         out['pageNoiseOk'] = not noisy
     thin = any('noSplit' in c[kind] for c in each for kind in kinds)
-    void = noisy or thin
+    broken = any(c[kind].get('split', {}).get('valid') is False for c in each for kind in kinds)
+    void = [w for w, on in (('is over the noise limit', noisy), ('has too few samples joined', thin), ('has a sample that ran twice', hid), ('has a split that is not valid', broken)) if on]
     if void and h['purpose'] == 'result':
-        why = ' and '.join(w for w, on in (('is over the noise limit', noisy), ('has too few samples joined', thin)) if on)
-        ask = hid or any(c[kind].get('split', {}).get('valid') is False for c in each for kind in kinds)
-        bad('the page %s, so no kind of it passes: %s' % (why, 'it has a problem with no redo too, so stop and ask the maintainer' if ask else 'do the whole page again one time, and stop if this was that time'))
+        bad('the page %s, so no kind of it passes: do the whole page again one time, and stop if this was that time' % ' and '.join(void))
     for kind in h['kinds'] if h['warm'] else []:
         good = lambda c: c[kind].get('noiseOk') and c['warm'].get('noiseOk') and 'split' in c[kind] and c[kind]['split']['valid'] and c[kind]['split']['explained'] >= PASS
-        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and not void and all(bool(good(c)) for c in each)
+        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not void and all(bool(good(c)) for c in each)
     if h['warm']:  # no pass rule applies to the start-only page
         out['pass'] = all(out['kinds'][k]['pass'] for k in h['kinds'])  # the page: every cold kind, on both copies
     if h['purpose'] != 'result':
@@ -294,7 +293,7 @@ def pilot(runs, draws=3000, colds=(18, 36, 54), warms=(100, 200, 400), seed=1):
     joins = [joiner(logs) for _, logs in runs]
     if h['page'] != 'front' or h['cold'] != 10 or h['warm'] != 200 or h['cell'] != 1:
         raise SystemExit('refused: a pilot is 10 cold samples of each kind and 200 warm ones per copy and sitting, on the front page of cell 1')
-    rng, out, why = random.Random(seed), {}, []
+    rng, out, why, broken = random.Random(seed), {}, [], []  # why: the answer is no. broken: the measurement is not good enough to judge
     for copy in h['copies']:
         for kind in h['kinds'] + ['warm']:
             totals, hidden = [], 0
@@ -306,10 +305,10 @@ def pilot(runs, draws=3000, colds=(18, 36, 54), warms=(100, 200, 400), seed=1):
                     raise SystemExit('refused: copy %s has no %s sample that ran once' % (copy, kind))
                 got = sum(1 for r in once if parts_of(r, h['approach'], one, perf_of))
                 if got < JOINED * len(once):  # without its log, nothing shows that a sample ran one time
-                    why.append('copy %s, %s: under 90%% joined in a sitting (%d of %d)' % (copy, kind, got, len(once)))
+                    broken.append('copy %s, %s: under 90%% joined in a sitting (%d of %d)' % (copy, kind, got, len(once)))
                 totals.append([r['totalMs'] for r in once])
             if hidden:
-                why.append('copy %s, %s: %d samples ran more than once, so they are left out' % (copy, kind, hidden))
+                broken.append('copy %s, %s: %d samples ran more than once, so they are left out' % (copy, kind, hidden))
             d = differ(*(st.median(t) for t in totals))
             pool = [x / st.median(t) for t in totals for x in t]  # each sitting around its own median, so that only the spread is left
             over = {n: sum(differ(st.median(rng.choices(pool, k=n)), st.median(rng.choices(pool, k=n))) > NOISE for _ in range(draws)) / draws for n in (warms if kind == 'warm' else colds)}
@@ -319,8 +318,9 @@ def pilot(runs, draws=3000, colds=(18, 36, 54), warms=(100, 200, 400), seed=1):
                 why.append('copy %s, %s: its two sittings differ by %.1f%%' % (copy, kind, 100 * d))
             if size is None:
                 why.append('copy %s, %s: no size is enough' % (copy, kind))
-    most = lambda warm: None if why else max(v['size'] for k, v in out.items() if k.endswith('warm') == warm)
-    return {'kinds': out, 'coldPerSitting': most(False), 'warmPerSitting': most(True), 'why': why, 'next': 'stop and ask the maintainer' if why else 'use these sizes for every page'}
+    step = 'stop and ask the maintainer' if why else 'do the pilot again one time, and stop if this was that time' if broken else 'use these sizes for every page'
+    most = lambda warm: None if why or broken else max(v['size'] for k, v in out.items() if k.endswith('warm') == warm)
+    return {'kinds': out, 'coldPerSitting': most(False), 'warmPerSitting': most(True), 'why': why + broken, 'next': step}
 
 
 def main(argv):

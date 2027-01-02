@@ -218,7 +218,7 @@ So warm time is the most likely one to go over the limit, and a pilot checks it.
 
 The 5% is for one copy and one kind. A b-dosql page has six of these (two copies, three kinds), so a good page can go over the limit by chance more often: up to 26% if all six are at 5%. That is why a page is done again one time before it stops the cell.
 
-Added 2027-01-02, before the first sitting of the pilot: `split.py pilot` also reads the logs. A sample that ran twice has two attempts in one time, so it is left out. If there is one, or if under 90% of the samples of a copy, kind and sitting join to the log, stop and ask the maintainer.
+Added 2027-01-02, before the first sitting of the pilot: `split.py pilot` also reads the logs. A sample that ran twice has two attempts in one time, so it is left out. If there is one, or if under 90% of the samples of a copy, kind and sitting join to the log, the tool gives no sizes, and the pilot can be done again one time (see below).
 
 The sizes are per copy and sitting, so a page gets twice as many. They hold for every page, but only the front page was tested. The pilot's samples are not used in a result.
 
@@ -226,14 +226,13 @@ The sizes are per copy and sitting, so a page gets twice as many. They hold for 
 
 **A page that is done again.** Added 2027-01-02, before any result of an experiment ([#5352](https://github.com/skyphusion-labs/pagefeather/issues/5352)).
 
-- Two things void the whole page: one kind over the noise limit on one copy, or one kind with under 90% joined on one copy in one sitting. Cold and warm both count. No kind of a void page passes, also not a kind that was good.
+- A page is void when its measurement is not good enough to judge. One of these on one copy is enough, cold or warm: a kind is over the noise limit, a kind has under 90% joined in one sitting, a sample ran twice, or a split is not valid (the parts are over 110% of the gap, or the cold requests are not slower). No kind of a void page passes, also not a kind that was good.
 - The whole page is done again: all kinds, both copies, two new sittings.
 - Only the second try counts. A pass from the first try does not stand, and the two tries are never mixed. The result shows the numbers of both.
-- Being under 80% is not a reason to do the page again. The one exception is the one added timer. It needs new samples, so the whole page is measured again with the timer, in two new sittings, and then only those two count, for every kind.
-- A page has one redo in total, for noise and the 90% rule together. It needs no new question. A page measured with the timer that is void can use it only if the page did not use it before.
+- Being under 80% is not a reason to do the page again. That is a good measurement with a low answer, and it counts. The one exception is the one added timer. It needs new samples, so the whole page is measured again with the timer, in two new sittings, and then only those two count, for every kind.
+- A page has one redo in total, for all of these reasons together. It needs no new question. A page measured with the timer that is void can use it only if the page did not use it before.
 - `split.py` shows a verdict for each kind, but a page passes only if every cold kind passes on both copies.
-- A page can also fail because a sample ran twice, or because the parts are over 110% of the gap. No redo is set for these: stop and ask the maintainer, also if the page is void too.
-- This is for the pages of a result. The pilot has no redo.
+- The pilot can also be done again one time, with two new sittings, if a sample ran twice or under 90% joined. It is not done again if a copy does not agree with itself or if no size is enough. Those are the answers that the pilot is for, so stop and ask the maintainer.
 
 If the better try of each kind could count, chance alone would give more passes.
 

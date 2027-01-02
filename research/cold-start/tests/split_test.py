@@ -210,13 +210,18 @@ class Split(unittest.TestCase):
         self.assertIn('split', out['copies']['2']['kinds']['quiet'])
         self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk']), (False, False, True))
 
-    def test_a_void_page_with_a_problem_that_has_no_redo(self):
-        runs = both(later=1.2)
-        runs[0][1].append(dict(rid='again', model='durableObject', line=dict(m='cold', id='1-new-0', at='object')))
-        for bad in (runs, both(approach='a', later=1.2)):  # a sample that ran twice, and parts over 110%
-            last = S.split(bad)['problems'][-1]
-            self.assertIn('stop and ask the maintainer', last)
-            self.assertNotIn('again one time', last)
+    def test_a_sample_that_ran_twice_or_a_split_that_is_not_valid_voids_the_page(self):
+        twice = both(kinds=('new', 'quiet'))
+        twice[0][1].append(dict(rid='again', model='durableObject', line=dict(m='cold', id='1-new-0', at='object')))
+        broken = both(approach='a', kinds=('new', 'quiet'), over=dict(cpu=1200))
+        for _, logs in broken:
+            for e in logs:
+                if e.get('inv') and '1-new-' in e['rid']:
+                    e['cpu'] = 1700
+        for runs, why in ((twice, 'ran twice'), (broken, 'not valid')):
+            out = S.split(runs)
+            self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk']), (False, False, True))
+            self.assertIn(why + ', so no kind of it passes: do the whole page again one time', out['problems'][-1])
 
     def test_one_missing_invocation_does_not_join(self):
         (rows, logs), other = both()
@@ -300,8 +305,14 @@ class Pilot(unittest.TestCase):
         runs = self.runs([1000] * 5 + [1020] * 5)  # the median of all ten is 1010, and of the nine that ran once 1000
         runs[1][1].append(dict(rid='again', model='durableObject', line=dict(m='cold', id='2-new-9', at='object')))
         out = S.pilot(runs)
-        self.assertEqual((out['why'], out['coldPerSitting'], out['next']), (['copy 2, new: 1 samples ran more than once, so they are left out'], None, 'stop and ask the maintainer'))
+        self.assertEqual((out['why'], out['coldPerSitting'], out['next']), (['copy 2, new: 1 samples ran more than once, so they are left out'], None, 'do the pilot again one time, and stop if this was that time'))
         self.assertEqual((out['kinds']['2 new']['sittingMs'], out['kinds']['1 new']['sittingMs']), ([1010, 1000], [1010, 1010]))
+
+    def test_a_copy_that_changed_is_an_answer_also_with_a_broken_log(self):
+        runs = self.runs([1000 + i for i in range(10)], later=1.2)
+        runs[1] = (runs[1][0], [])
+        out = S.pilot(runs)
+        self.assertEqual((out['coldPerSitting'], out['next']), (None, 'stop and ask the maintainer'))
 
     def test_a_log_with_too_few_samples_stops_it(self):
         for lost, why in ((1, []), (2, ['copy 1, new: under 90% joined in a sitting (8 of 10)'])):
