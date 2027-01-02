@@ -3284,3 +3284,13 @@ test('CHANGE of a parent column that the object refuses for an orphan leaves the
 	assert.equal(o.d.prepare("SELECT name FROM pragma_table_info('p')").get().name, 'id');
 	o.close();
 });
+
+// The batch of pagefeather#5264 is the other side: driver-plan.test.mjs has it, with the plan patch.
+test('a list that is not a batch and fails with no statement number is reported with its first statement', { skip }, async () => {
+	const o = await seeded(['CREATE TABLE t (id int PRIMARY KEY, v int)']);
+	let first;
+	const fatalAt = (m) => { if (m.list !== undefined) first = m.list[0].sql; return m.list !== undefined; };
+	const r = await run(o, ['ALTER TABLE t ADD COLUMN w int', '@failures'], { fatalAt, stopWith: '{"ok":false,"error":"made to fail"}' });
+	assert.deepEqual(r.results[1].rows.map((f) => f.sql), [first]);
+	o.close();
+});

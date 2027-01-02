@@ -13,6 +13,7 @@ import { tagStaticReads } from '../static-read.mjs';
 import { opcacheMemoryMib } from '../opcache-size.mjs';
 import { smtpPluginRelay } from '../plugin-smtp.mjs';
 import { asyncEmailDefine } from '../async-email-wiring.mjs';
+import { sqlBatchDefine } from '../sql-batch-wiring.mjs';
 import { hposCacheDefine } from '../woo-hpos-cache.mjs';
 import { LEDGER_MIB } from '../mem-ledger.mjs';
 import { refuseSocketsDecorator } from '../runtime-guards.mjs';
@@ -417,6 +418,8 @@ async function bootSteps(origin, ctx, failed) {
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.REAL_TRANSACTIONS !== 'off') lines.push(`define('JS_REAL_TRANSACTIONS', true);`);
 	// #4863: the object runs a table rebuild as one list (php/d1-pdo.php). Deno and a D1 or Bunny database do not.
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on') lines.push(`define('JS_SQL_LIST', true);`);
+	// pagefeather#5264: D1 runs the writes of an ALTER TABLE as one batch.
+	{ const l = sqlBatchDefine(ctx.env, Boolean(ctx.dbHandler)); if (l) lines.push(l); }
 	// The editor's theme REST routes kept across requests (php/rest-route-cache.php, #53).
 	// Needs the object cache. ROUTE_CACHE=off turns it off (to measure).
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.OBJECT_CACHE !== 'off' && ctx.env.ROUTE_CACHE !== 'off') lines.push(`define('JS_ROUTE_CACHE', true);`);
