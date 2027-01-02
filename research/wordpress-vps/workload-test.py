@@ -1,16 +1,63 @@
 #!/usr/bin/env python3
 """Exercise the workload command against a local HTTP server."""
 
+import base64
 import http.server
 import json
 import pathlib
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 
 
 SCRIPT = pathlib.Path(__file__).with_name("workload.py")
+ROOT = SCRIPT.parent
+
+
+class BootRenderTest(unittest.TestCase):
+    def test_freebsd_workload_decode_uses_supported_flag(self):
+        # Render the actual Terraform local without initializing the Vultr provider.
+        locals_block = (ROOT / "main.tf").read_text().split("\n\nresource ", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            temp = pathlib.Path(directory)
+            (temp / "main.tf").write_text(locals_block)
+            for name in ("freebsd.sh", "linux.sh", "workload.py"):
+                shutil.copyfile(ROOT / name, temp / name)
+            result = subprocess.run(
+                ["terraform", f"-chdir={temp}", "console", "-no-color"],
+                input="base64encode(local.freebsd_boot)\n",
+                capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "", result.stderr)
+        boot = base64.b64decode(json.loads(result.stdout)).decode()
+        self.assertNotIn("# WORKLOAD_INSTALL", boot)
+        self.assertNotIn("base64 -D", boot)
+        match = re.search(
+            r"printf '%s' '([^']+)' \| base64 -d > "
+            r'"\$JAIL_ROOT/usr/local/bin/pf-workload.py"', boot,
+        )
+        self.assertIsNotNone(match)
+        self.assertEqual(base64.b64decode(match.group(1)), SCRIPT.read_bytes())
+        packages = re.search(r"pkg -j pfstock install -y (.*?)\n\n", boot, re.S)
+        self.assertIsNotNone(packages)
+        installed = set(re.findall(r"php83-[a-z0-9]+", packages.group(1)))
+        required = {
+            "php83-ctype", "php83-dom", "php83-fileinfo", "php83-filter",
+            "php83-iconv", "php83-posix", "php83-session", "php83-simplexml",
+            "php83-tokenizer", "php83-xmlreader", "php83-xmlwriter",
+            "php83-sodium",
+        }
+        self.assertFalse(required - installed, required - installed)
+        self.assertIn('chmod 644 "$JAIL_ROOT/etc/resolv.conf"', boot)
+        self.assertIn("jexec -U www pfstock /bin/sh -c 'test -r /etc/resolv.conf'", boot)
+        self.assertIn("jexec -U www pfstock /usr/bin/getent hosts api.wordpress.org", boot)
+        self.assertIn("jexec pfstock /usr/local/bin/php -m", boot)
+        self.assertIn("docker compose exec -T php php -m", (ROOT / "linux.sh").read_text())
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
