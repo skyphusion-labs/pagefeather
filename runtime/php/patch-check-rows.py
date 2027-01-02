@@ -14,7 +14,8 @@
 # rows of the table that have no FOREIGN KEY row, which repairs such a table. No table that the driver made has a key
 # without that row (it refuses REFERENCES on a PRIMARY KEY or UNIQUE column). DROP FOREIGN KEY, DROP
 # PRIMARY KEY and DROP CONSTRAINT remove the table_constraints row of their own type only, so a CHECK of the same name
-# stays, and DROP FOREIGN KEY of a key that is not there is refused.
+# stays, and DROP FOREIGN KEY of a key that is not there is refused. DROP FOREIGN KEY removes the key_column_usage rows of
+# the key also when it names its database (pagefeather#5354).
 #
 # It stops the build when a text it expects is not there. A new driver ref then needs a look here.
 import io
@@ -78,6 +79,30 @@ ROW_END = "\t\t\t)\n\t\t);\n\n\t\t$this->delete_values(\n\t\t\t$this->get_table_
 # Only DROP PRIMARY KEY and DROP FOREIGN KEY have these two follow the delete by name.
 DROP_KEY = ROW_OF_NAME + ROW_END % "statistics"
 DROP_FOREIGN_KEY = ROW_OF_NAME + ROW_END % "referential_constraints"
+# pagefeather#5354: the pinned delete takes only the rows with this database as the referenced schema.
+FOREIGN_KEY_COLUMNS = (
+    "\t\t$this->delete_values(\n"
+    "\t\t\t$this->get_table_name( $table_is_temporary, 'key_column_usage' ),\n"
+    "\t\t\tarray(\n"
+    "\t\t\t\t'TABLE_SCHEMA'            => self::SAVED_DATABASE_NAME,\n"
+    "\t\t\t\t'TABLE_NAME'              => $table_name,\n"
+    "\t\t\t\t'CONSTRAINT_NAME'         => $name,\n"
+    "\n"
+    "\t\t\t\t// Remove only FOREIGN KEY records; not PRIMARY/UNIQUE KEY data.\n"
+    "\t\t\t\t'REFERENCED_TABLE_SCHEMA' => self::SAVED_DATABASE_NAME,\n"
+    "\t\t\t)\n"
+    "\t\t);\n"
+)
+EACH_COLUMN = (
+    "\t\t// pagefeather#5354: not by the referenced schema. A key that names its database (wp.p) has that word there.\n"
+    "\t\t$this->connection->query(\n"
+    "\t\t\tsprintf(\n"
+    "\t\t\t\t'DELETE FROM %s WHERE table_schema = ? AND table_name = ? AND constraint_name = ? AND referenced_table_name IS NOT NULL',\n"
+    "\t\t\t\t$this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'key_column_usage' ) )\n"
+    "\t\t\t),\n"
+    "\t\t\tarray( self::SAVED_DATABASE_NAME, $table_name, $name )\n"
+    "\t\t);\n"
+)
 TYPED_KEY = ROW_OF_NAME + "\t\t\t\t'CONSTRAINT_TYPE' => 'PRIMARY' === strtoupper( $name ) ? 'PRIMARY KEY' : 'UNIQUE', // pagefeather#5182\n" + ROW_END % "statistics"
 TYPED_FOREIGN_KEY = (
     "\t\t// Build-time patch (pagefeather#5182).\n"
@@ -96,6 +121,17 @@ NO_KEY = (
     "\t\t\t\t);\n"
 )
 KEY_HELPERS = """
+	/**
+	 * pagefeather#5354: the condition for a row of key_column_usage of a foreign key that is there. An earlier DROP FOREIGN
+	 * KEY left the rows of a key that names its database.
+	 */
+	public function pf_live_key_rows( bool $table_is_temporary ): string {
+		return sprintf(
+			"( table_schema, table_name, constraint_name ) IN ( SELECT table_schema, table_name, constraint_name FROM %s WHERE constraint_type = 'FOREIGN KEY' )",
+			$this->connection->quote_identifier( $this->get_table_name( $table_is_temporary, 'table_constraints' ) )
+		);
+	}
+
 	/** The foreign keys, in lower case, that this ALTER TABLE removed as left-over rows. pagefeather#5181 */
 	private $pf_orphan_keys = array();
 
@@ -195,6 +231,7 @@ b = edit(builder, [
     (DROP_CHECK_BY_NAME, "\t\t$this->pf_delete_orphan_checks( $table_is_temporary ); " + MARK + "\n", 1),
     (DROP_KEY, TYPED_KEY, 1),
     (DROP_FOREIGN_KEY, TYPED_FOREIGN_KEY, 1),
+    (FOREIGN_KEY_COLUMNS, EACH_COLUMN, 1),
 ])
 end = b.rstrip()
 if not end.endswith("}"):

@@ -241,7 +241,7 @@ METHODS = r"""	/**
 			$rows = $this->execute_sqlite_query(
 				'SELECT table_name, constraint_name, column_name, referenced_table_name, referenced_column_name FROM '
 					. $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
-					. ' WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND (table_name = ? COLLATE NOCASE OR referenced_table_name = ? COLLATE NOCASE) ORDER BY ordinal_position',
+					. ' WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND (table_name = ? COLLATE NOCASE OR referenced_table_name = ? COLLATE NOCASE) AND ' . $this->information_schema_builder->pf_live_key_rows( false ) . ' ORDER BY ordinal_position',
 				array( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table, $table )
 			)->fetchAll( PDO::FETCH_NUM );
 			foreach ( $rows as list( $child, $constraint, $column, $parent, $target ) ) {

@@ -389,7 +389,7 @@ METHODS = """\t/** pagefeather#5230: DISABLE KEYS and ENABLE KEYS change nothing
 \t\t};
 \t\t$keys = $this->execute_sqlite_query(
 \t\t\t'SELECT table_name, constraint_name, column_name, referenced_table_name, referenced_column_name FROM ' . $catalog( 'key_column_usage' )
-\t\t\t\t. ' WHERE table_schema = ? AND referenced_table_name IS NOT NULL ORDER BY ordinal_position',
+\t\t\t\t. ' WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ' . $this->information_schema_builder->pf_live_key_rows( false ) . ' ORDER BY ordinal_position',
 \t\t\tarray( $schema )
 \t\t)->fetchAll( PDO::FETCH_NUM );
 
