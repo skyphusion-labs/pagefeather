@@ -211,7 +211,8 @@ function lockShape(code) {
 		&& !alarm.includes('{ held')
 		// #4951: the alarm's frame recovery takes the lock and gives it back before the leg.
 		// #5250: the one other call REPLACES runCron's lock for a leg that takes its turn in the queue; it never nests in it.
-		&& !alarm.replace('if (realTxn) await withPhp(async () => {\n\t\t\t\t\tawait txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t\t\t});', '')
+		&& alarm.includes('if (realTxn) await withPhp(async () => {\n\t\t\t\t\tawait txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t\t\t}, { gate: false });')
+		&& !alarm.replace('if (realTxn) await withPhp(async () => {\n\t\t\t\t\tawait txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);\n\t\t\t\t}, { gate: false });', '')
 			.replace('const x = !takeTurn ? cronCtx : { ...cronCtx, withPhp: (fn) => withPhp(async () => {', '').includes('withPhp(');
 
 	const alarmLocks = alarmUntouched && (alwaysLocks || passesHeld || forwardsHeld) ? 1 : -1;

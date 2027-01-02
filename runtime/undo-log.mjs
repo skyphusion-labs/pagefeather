@@ -45,7 +45,7 @@ import { isDeployOwned } from './r2-owned-prefix.mjs'; // #1729
 import { lastingRefusal } from './write-loss.mjs'; // #5043
 import { CATALOG_PREFIX } from '../deploy/provision/engine-tables.mjs'; // #4863
 
-const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_frame_mark', '_wp_undo_import']);
+const UNDO_TABLES = new Set(['_wp_undo', '_wp_undo_state', '_wp_frame', '_wp_plugin_hold', '_wp_frame_r2', '_wp_frame_mark', '_wp_undo_import', '_wp_replica_dirty']);
 // #1039: the R2 keys an armed request CREATED (a put of a key that did not exist), so a proven rollback of its frame can
 // delete them. Outside the undo triggers (UNDO_TABLES): a rollback must not erase its own record.
 const R2_DDL = 'CREATE TABLE IF NOT EXISTS _wp_frame_r2 (req TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (req, key))';
@@ -729,7 +729,7 @@ export function createUndoLog({ stats, objectCacheDrop = () => {}, dropOptionsCa
 		// A trigger of the site (ON UPDATE CURRENT_TIMESTAMP) must not run over the values that the log puts back: what it
 		// wrote in the request is in the log itself. It also keeps the log of one statement to that statement and its actions.
 		const triggers = [...db.exec("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY rowid").raw()];
-		const isSite = ([name]) => !/^_wp_undo_/i.test(name);
+		const isSite = ([name]) => !/^_wp_(?:undo_|replica_watch_)/i.test(name);
 		const tables = new Set(triggers.filter(isSite).map(([, table]) => fold(table)));
 		for (const [name] of triggers.filter(isSite)) db.exec(`DROP TRIGGER ${sqlId(name)}`);
 		setActive(db, true);

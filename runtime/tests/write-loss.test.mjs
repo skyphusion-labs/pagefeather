@@ -165,6 +165,14 @@ test('#1004: internal write-loss carries x-platform-error and no x-isolate-reset
 	assert.ok(!Object.hasOwn(rolledBackResponse(false, 'storage', 0).headers, 'x-platform-error'));
 });
 
+test('reader-on overload uncertainty has a platform marker, never a fake memory reset', () => {
+	const loss = writeLossResponse('unknown', false, 'overloaded');
+	assert.equal(loss.status, 500);
+	assert.equal(loss.headers['x-platform-error'], 'overloaded');
+	assert.equal(loss.headers['x-write-loss'], 'unknown');
+	assert.ok(!Object.hasOwn(loss.headers, 'x-isolate-reset'));
+});
+
 const indexSrc = engineSrc();
 const memAt = indexSrc.indexOf('async function memIdOf(req, env) {');
 const memBody = indexSrc.slice(memAt, indexSrc.indexOf('\n}', memAt) + 2);
@@ -194,8 +202,9 @@ const post = (headers) => new Request('https://shop.example/wp-admin/post.php', 
 
 test('#596: the write-loss lines carry id for a valid x-perf-id, no id without one, and answered equal to the status returned', async () => {
 	const lines = indexSrc.split('\n').filter((l) => l.includes("m: 'write-loss'"));
-	assert.equal(lines.length, 3, 'the PHP-answered, the request-killed and the second-send line');
+	assert.equal(lines.length, 4, 'the PHP-answered, overload-unknown, request-killed and second-send lines');
 	assert.ok(lines.find((l) => l.includes("phase: 'second-send'")).includes('...(await memIdOf(req, env))'), '#5086: it carries the same ids');
+	assert.ok(indexSrc.includes("phase: 'overload-unknown', ...(await memIdOf(req, env))"), 'the reader overload line carries the same ids');
 	const phpLine = lines.find((l) => l.includes('phpStatus'));
 	const killedLine = lines.find((l) => l.includes("phase: 'request-killed'"));
 	assert.ok(phpLine && killedLine);

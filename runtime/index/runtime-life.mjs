@@ -49,7 +49,9 @@ export function createRuntimeLife(rt, ctx) {
 		}
 	}
 	function reuseActive() {
-		const on = reuseOn(ctx.env);
+		// Reader actors share one isolate memory owner. Recycled PHP must offer
+		// its guarded memory even when ordinary recycle reuse is disabled.
+		const on = reuseOn(ctx.env) || !!ctx.isolateGateOn?.();
 		if (on && !ctx.importsMemory && !rt.reuseMismatchLogged) {
 			rt.reuseMismatchLogged = true;
 			console.log(JSON.stringify({ m: 'mem-reuse', off: 'the engine defines its own memory (a build without the prepare.sh transform)' }));

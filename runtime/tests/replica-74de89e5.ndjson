@@ -1,0 +1,8 @@
+{"sql":"CREATE TABLE wp_posts(ID INTEGER PRIMARY KEY, title TEXT)"}
+{"sql":"CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER)"}
+{"sql":"INSERT INTO \"wp_posts\" (\"ID\", \"title\") VALUES (?, ?)","params":[1,"Version71"]}
+{"sql":"INSERT INTO \"_wp_replica_dirty\" (\"slot\", \"dirty\", \"rid\") VALUES (?, ?, ?)","params":[0,0,null]}
+{"sql":"CREATE TRIGGER _wp_replica_watch_0_INSERT AFTER INSERT ON \"wp_posts\" BEGIN UPDATE _wp_replica_dirty SET dirty=1,rid=NULL WHERE slot=0 AND (dirty=0 OR rid IS NOT NULL); END"}
+{"sql":"CREATE TRIGGER _wp_replica_watch_0_UPDATE AFTER UPDATE ON \"wp_posts\" BEGIN UPDATE _wp_replica_dirty SET dirty=1,rid=CASE WHEN OLD._rowid_=NEW._rowid_ THEN CASE\n WHEN dirty=0 THEN NEW._rowid_\n WHEN rid=NEW._rowid_ THEN rid\n WHEN typeof(rid)='integer' THEN json_array(rid,NEW._rowid_)\n WHEN json_array_length(rid)<32 THEN json_insert(rid,'$[#]',NEW._rowid_)\n END END WHERE slot=0 AND (dirty=0 OR rid IS NOT NULL); END"}
+{"sql":"CREATE TRIGGER _wp_replica_watch_0_DELETE AFTER DELETE ON \"wp_posts\" BEGIN UPDATE _wp_replica_dirty SET dirty=1,rid=NULL WHERE slot=0 AND (dirty=0 OR rid IS NOT NULL); END"}
+{"end":true,"rows":2}

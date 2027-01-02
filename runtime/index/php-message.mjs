@@ -1,4 +1,5 @@
 // Routes messages from the current PHP run through the Worker’s handlers.
+import { rendering, allowMessage, refusalReason, learnOption } from '../replica.mjs';
 import { r2op, noteStorageFailure, recordNewFile } from './r2-ops.mjs';
 import { httpOp } from './http-op.mjs';
 import { cronMarkOf, cronFatalOf } from '../cron-health.mjs';
@@ -8,7 +9,7 @@ import { hostIsPublic } from '../dns-public.mjs';
 import { sqlShape, acknowledgedLine, statementLine, failedLine } from '../write-loss.mjs';
 import { savesWhenFailed } from '../mysql-fault.mjs';
 import { MEMORY_RESET } from '../object-error.mjs';
-import { objectCacheOp } from './object-cache.mjs';
+import { objectCacheOp, ocReqBegin } from './object-cache.mjs';
 import { countTable, txnOp, sqlStatement, sqlList, sqlChecksOff } from './db-bridge.mjs';
 import { statementKind } from '../undo-log.mjs';
 import { emailOp, mailDeadForHealth } from './email.mjs';
@@ -33,6 +34,27 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		return JSON.stringify({ ok: false, error: parsed.error });
 	}
 	const m = parsed.m;
+	const reader = dbState?.sqlDb && rendering.get(dbState.sqlDb);
+	if (reader) {
+		if (!allowMessage(m)) {
+			reader.refused ||= refusalReason(m);
+			return JSON.stringify({ ok: false, error: 'primary required' });
+		}
+		if (m.sql !== undefined) {
+			reader.queries++;
+			learnOption(reader, m.sql);
+		}
+		if (m.oc) {
+			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+			if (!reader.calls) ocReqBegin(reader.cache);
+			const hits = stats.ocHits;
+			const result = await objectCacheOp(m.oc, () => ({ OBJECT_CACHE_L2: 'off' }),
+				reader.cache, stats, () => null, ISOLATE_ID, () => epoch === workerState.runEpoch);
+			reader.calls++;
+			reader.hits += stats.ocHits - hits;
+			return JSON.stringify(result);
+		}
+	}
 	if (m.pluginSmtp) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
 		const stopKeep = progressWhileInFlight(() => { if (epoch === workerState.runEpoch) phpLock.progress(); });

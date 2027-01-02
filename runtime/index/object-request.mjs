@@ -1,4 +1,6 @@
 // Handles a request after the front Worker forwards it to the Durable Object.
+import { rendering } from '../replica.mjs';
+import { ISOLATE_PHP_SHED } from '../isolate-php-gate.mjs';
 import { runSiteWpCli } from './runtime-life.mjs';
 import { sqlImportRefusal } from '../sqlimport-route.mjs';
 import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, runMediaSweep } from './r2-ops.mjs';
@@ -44,6 +46,11 @@ const checkHoldMs = (env) => 2 * (2 * CONNECT_MS + queryTimeoutMs(env) + END_MS)
 
 // #4951: how long a /_frame probe waits for the PHP lock before it answers without a recovery.
 const FRAME_PROBE_WAIT_MS = 5000;
+function isolateShedResponse() {
+	const response = phpShedResponse();
+	response.headers.set('x-runtime-wait', 'isolate-busy');
+	return response;
+}
 
 // #4984: an export of a half imported database is not a backup.
 const importOpenExport = () => Response.json({ ok: false, error: 'import-open' }, { status: 409, headers: { 'cache-control': 'private, no-store' } });
@@ -92,7 +99,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 			dbState.sqlDb = db;
 			dbState.sqlStorage = this.ctx.storage;
 			await txnRecover(db, this.ctx.storage, undo, deleteFrameR2);
-		}, { shedMs: FRAME_PROBE_WAIT_MS });
+		}, { shedMs: FRAME_PROBE_WAIT_MS, gate: false });
 		return Response.json({ frame: undo(env).status(db, objectUrl.searchParams.get('id') || '') });
 	}
 	// #1215: the #969 email-due wake from an approach A request that does not own the cron (emailDueToCron): what #969
@@ -221,7 +228,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 	const callId = raw.headers.get(CALL_HEADER);
 	// #715 review2 5: a real request writes its origin and arms cron INSIDE its PHP run (below), so a request refused
 	// or shed before it runs has written nothing, and x-write-loss: none is exact.
-	const armsCron = !url.pathname.startsWith('/_') && !overflowed && !aCronObjectOff(env); // #1186: never on a cron-off A build
+	const armsCron = !(env.DB_IN_DO === 'on' && rendering.has(this.ctx.storage.sql)) &&
+		!url.pathname.startsWith('/_') && !overflowed && !aCronObjectOff(env); // a reader never arms cron on its copy
 	const inboxMs = raw.headers.get(SENT_HEADER) ? Date.now() - Number(raw.headers.get(SENT_HEADER)) : null;
 	// #708: PHP never sees the Worker's start-by or correlation id.
 	const req = new Request(raw);
@@ -238,7 +246,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 	// trusts nothing it did not check itself.
 	// #3876: authorize first. Check recovery after acquiring the same lock as
 	// PHP, so a queued operator cannot inherit a newly stranded frame.
-	const operator = (work) => withPhp(async () => {
+	const operator = async (work, { gate = true } = {}) => {
+		const result = await withPhp(async () => {
 		const epoch = workerState.runEpoch;
 		const storage = this.ctx.storage;
 		const sql = env.DB_IN_DO === 'on' ? storage.sql : null;
@@ -274,7 +283,9 @@ export async function fetchRuntimeObject(workerState, raw) {
 			return true;
 		};
 		return work(!!guarded, progress);
-	});
+		}, { gate });
+		return result === ISOLATE_PHP_SHED ? isolateShedResponse() : result;
+	};
 	// #1258: POST /_pf/wp-cli runs in this object (the one writer) when WP_CLI_ENDPOINT=on.
 	// Unset: the /_pf/ answer below, and the module is not loaded.
 	if (url.pathname === '/_pf/wp-cli' && env.WP_CLI_ENDPOINT === 'on') {
@@ -303,7 +314,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 			const r = await takeSnapshot({ dump: (w) => dumpTo(w, env, 'object', dbState, progress), media: env.MEDIA, build: BUILD_ID, held, alarm: snapAlarm, verified, progress });
 			console.log('@event snapshot ' + JSON.stringify(r.body));
 			return Response.json(r.body, { status: r.status, headers: { 'cache-control': 'private, no-store' } });
-		});
+		}, { gate: false });
 	}
 	const spikeOk = await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN);
 	if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });
@@ -390,7 +401,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 				resolve(new Response(readable, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'private, no-store' } }));
 				// #4869: the per-table counts only on request, so the end line of every other reader has none.
 				return dumpTo(writable.getWriter(), env, from, dbState, progress, url.searchParams.get('counts') === '1');
-			});
+			}, { gate: false });
 			this.ctx.waitUntil(job);
 			job.then(resolve, reject);
 		});
@@ -422,7 +433,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 			try {
 				// the database changes outside WordPress's cache (#3851)
 				if (!(await objectCacheBulkChange(oc))) throw new Error('the object cache token could not be changed, so nothing was imported');
-				const done = await importKeysOff(sql, this.ctx.storage, () => importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1'), () => epoch !== workerState.runEpoch, progress);
+				const done = await importKeysOff(sql, this.ctx.storage, () => importInto(sql, this.ctx.storage, text, url.searchParams.get('replace') === '1', url.searchParams.get('append') === '1', workerState.replicaState), () => epoch !== workerState.runEpoch, progress);
 				forgetImportOpen(this); // #4984: a first part opens the import, and the end line closes it
 				// Replacement, and the drop of the engine tables (#3807), remove the old undo schema and triggers.
 				if (url.searchParams.get('replace') === '1' || done.engineDropped) dbState.undoLog = null;
@@ -434,7 +445,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 				if (e && e.code === IMPORT_RUN_ENDED) return Response.json(body, { status: 503, headers: { 'retry-after': '1', 'cache-control': 'private, no-store' } });
 				return Response.json(body, { status: 400 });
 			}
-		});
+		}, { gate: false });
 	}
 	// Queue: requests ahead of this one in the PHP lock (a count), and the
 	// wait for the lock (the clock moves at the I/O that ends each request).
@@ -627,6 +638,10 @@ export async function fetchRuntimeObject(workerState, raw) {
 		priority: templateQueuePriority(req.method, url), // #962
 		staleAction: 'shed', // #1060: a stuck head sheds this waiter (503), never a second runtime beside it
 	});
+	if (objectRun === ISOLATE_PHP_SHED) {
+		releasePending();
+		return isolateShedResponse();
+	}
 	if (objectRun !== PHP_SHED) return objectRun;
 	releasePending(); // a shed run never ran its finally
 	// A start-by shed says so: queued, never ran, safe to retry. The operator's PHP_QUEUE_SHED_MS keeps its own answer.

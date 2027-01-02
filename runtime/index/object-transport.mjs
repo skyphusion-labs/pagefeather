@@ -1,4 +1,5 @@
-import { classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome } from '../object-error.mjs';
+import { mayWrite, classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome } from '../object-error.mjs';
+import { readerCount } from '../replica.mjs';
 import { readRetryBody, attemptRequest } from '../retry-body.mjs';
 import { callPhpObject, isObjectCallDeadline, objectCallDeadlineMs, objectCallExempt } from '../object-deadline.mjs';
 import { OBJECT_DEADLINE_HEADER, OBJECT_DEADLINE_VALUE } from '../object-deadline.mjs';
@@ -232,6 +233,16 @@ async function toPhpObjectCall(transport, req, env, url, ctx, target, callId, se
 		const reset = isResetKind(kind);
 		const tag = reset ? 'isolate-reset' : kind === 'internal' ? 'platform-internal' : kind === 'storage-full' ? kind : 'overloaded';
 		console.log(JSON.stringify({ m: tag, kind, path: url.pathname, retried, ...(await memIdOf(req, env)), call: callId, error: String(e.message).slice(0, 200) }));
+		// With readers enabled, an overload can arrive after queue admission.
+		// A write may still commit after the object call has lost its answer.
+		if (kind === 'overloaded' && readerCount(env) > 0 && mayWrite(req)) {
+			const loss = writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), kind);
+			console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', kind, method: req.method, path: url.pathname,
+				failed: 'unknown', phase: 'overload-unknown', ...(await memIdOf(req, env)), call: callId, answered: loss.status }));
+			loss.headers['x-php-object'] = name;
+			if (pfReq) loss.headers['x-pf-req'] = pfReq;
+			return new Response(loss.body, { status: loss.status, headers: loss.headers });
+		}
 		// A request that may have written (object-error.mjs mayWrite) and died in a reset,
 		// or in a platform internal error (#1004): its earlier writes may be saved (#350; #398 saw
 		// a page create and a delete saved), so no 503 "try again" and never the dispatcher 502

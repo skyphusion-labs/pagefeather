@@ -4,7 +4,7 @@
 import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyObjectError, objectErrorHeaders, shouldRetryObjectError, shouldRetryObjectDeadline, isObjectCallDeadlineError, fetchWithMemoryRetry } from '../object-error.mjs';
+import { classifyObjectError, readerFallbackReason, objectErrorHeaders, shouldRetryObjectError, shouldRetryObjectDeadline, isObjectCallDeadlineError, fetchWithMemoryRetry } from '../object-error.mjs';
 
 const reset = Object.assign(new Error("Durable Object's isolate exceeded its memory limit and was reset."), { overloaded: true });
 const queue = Object.assign(new Error('Durable Object is overloaded. Too many requests queued.'), { overloaded: true });
@@ -24,6 +24,16 @@ test('anything else is not classified (the caller throws it as before)', () => {
 	assert.equal(classifyObjectError(undefined), null);
 });
 
+test('reader fallback reasons are fixed classes, including main storage and table-change errors', () => {
+	assert.equal(readerFallbackReason(reset), 'memory-reset');
+	assert.equal(readerFallbackReason(queue), 'overloaded');
+	assert.equal(readerFallbackReason(new Error('foreign keys stayed off after a table rebuild')), 'table-change-reset');
+	assert.equal(readerFallbackReason(new Error('Exceeded the maximum database size.')), 'storage-full');
+	assert.equal(readerFallbackReason(new Error('site data must stay private')), 'exception');
+	assert.equal(readerFallbackReason({ retryable: true, message: 'site data' }), 'retryable');
+	assert.equal(readerFallbackReason({ code: 'unsupported-schema', message: 'private table name' }), 'unsupported-schema');
+});
+
 test('the headers name the kind: x-isolate-reset for memory, x-overloaded for a queue, never both', () => {
 	const m = objectErrorHeaders('memory', 'php-0', '5');
 	assert.equal(m['x-isolate-reset'], 'memory');
@@ -40,7 +50,7 @@ test('the headers name the kind: x-isolate-reset for memory, x-overloaded for a 
 test('index.js answers through fetchWithMemoryRetry, and never tags a memory reset x-overloaded', () => {
 	const src = engineModuleSrc('object-transport');
 	// #398: the write-loss decision is objectErrorOutcome (it holds #350's mayHaveWritten), and isResetKind names the log line.
-	assert.match(src, /import \{ classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome \} from '\.\.\/object-error\.mjs';/);
+	assert.match(src, /import \{ mayWrite, classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome \} from '\.\.\/object-error\.mjs';/);
 	const i = src.indexOf('async function toPhpObjectCall(') /* #708: the body behind the toPhpObject wrapper */;
 	const body = src.slice(i, src.indexOf('\n}\n', i));
 	assert.match(body, /const res = await fetchWithMemoryRetry\(/);

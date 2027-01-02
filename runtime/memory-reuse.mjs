@@ -156,13 +156,13 @@ export function createSpare({ slot = { memory: null } } = {}) {
 		get pending() {
 			return pendingP !== null;
 		},
-		async waitPending(ms) {
+		async waitPending(ms, { keepOnTimeout = false } = {}) {
 			const p = pendingP;
 			if (!p) return 'none';
 			let timer;
 			const r = await Promise.race([p.then(() => 'settled', () => 'settled'), new Promise((ok) => { timer = setTimeout(() => ok('timeout'), ms); })]);
 			clearTimeout(timer);
-			if (r === 'timeout' && pendingP === p) pendingP = null;
+			if (r === 'timeout' && pendingP === p && !keepOnTimeout) pendingP = null;
 			return r;
 		},
 		get mib() {

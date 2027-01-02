@@ -1,4 +1,6 @@
 // Spike B2: WordPress in a Worker, database on D1.
+import { readerFallbackReason } from './object-error.mjs';
+import { refreshImage, ReaderBudgetError, UnsupportedReaderSchemaError, discardReplicaJournalIfPresent, previousRetirement, takeReader, readerCount, readerIndex, eligible, capture, observe, serveReader } from './replica.mjs';
 import { toPhpObject as forwardPhpRequest, secondSendAnswer, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
 import { requestPurge as requestObjectPurge, sendDuePurge as sendObjectPurge, PURGE_STATE_KEY, PURGE_ONLY_KEY } from './index/object-purge.mjs';
 import { createMemoryDiagnostics, HEAP_PHP_PROBE, MEM_ID_RE, heapOf, memIdOf, opcacheStats } from './index/memory-diagnostics.mjs';
@@ -44,6 +46,7 @@ import { createRetirer } from './runtime-drop.mjs';
 import { createGateClock, withBootRefusal } from './boot-gate.mjs'; // #598
 import { createSpare, moduleImportsMemory } from './memory-reuse.mjs'; // #598 / #603
 import { createPhpLock, PHP_SHED, shedMsFor } from './php-lock.mjs';
+import { createIsolatePhpGate, ISOLATE_PHP_SHED } from './isolate-php-gate.mjs';
 import { createEvictDrain } from './evict.mjs'; // #3294
 import { withDbRun } from './db-lifecycle.mjs';
 import { endDbRun, runBound, runSettle } from './db-lifecycle.mjs'; // #1359: the end of an ended run's database handle
@@ -101,6 +104,11 @@ let selfTickKicked = false; // #1310: this isolate sent its one self-tick kick (
 // Never share a PHP instance, pending drain, boot promise or run lock.
 const ledger = createLedger();
 const memoryPool = { slot: { memory: null }, memOf: new WeakMap(), gateClock: createGateClock(), serial: 0 };
+// Durable Object actors have separate PHP locks but share the isolate heap.
+let isolatePhpGate = null;
+function ensureIsolatePhpGate() {
+	return isolatePhpGate ??= createIsolatePhpGate({ log: e => console.log(JSON.stringify({ m: 'isolate-php-gate', iso: ISOLATE_ID, ...e })) });
+}
 
 // A Worker shares one engine across requests. A SQLite actor gets its own
 // closure, including all PHP callbacks that can resume after an await.
@@ -158,6 +166,11 @@ const rt = {
 // recycle reuse is off. Install the loader guards from the first boot.
 const importsMemory = moduleImportsMemory(wasmModule);
 rt.resetReuse = () => ENV?.DB_IN_DO === 'on' && importsMemory;
+async function retireAfterAbort() {
+	if (rt.instantiating || rt.runtimeSerial !== memoryPool.serial) return;
+	replicaState.image = null;
+	await retireForReset();
+}
 async function retireForReset() {
 	if (!rt.resetReuse() || liveRuns || phpPending || !rt.lastBootedPhp) return;
 	rt.resetting = true;
@@ -168,9 +181,34 @@ async function retireForReset() {
 		rt.resetting = false;
 	}
 }
+// A different actor may take this isolate's PHP memory only after the old
+// runtime and its loader have retired it into the guarded spare slot.
+async function retireForTransfer() {
+	if (rt.instantiating || rt.retirer.running || rt.retirer.pending || liveRuns || phpPending || phpLock.waiting ||
+		(rt.bootPromise && !rt.lastBootedPhp)) return 'busy';
+	if (!rt.lastBootedPhp) {
+		if (rt.spare.pending && await rt.spare.waitPending(1000, { keepOnTimeout: true }) === 'timeout') return 'busy';
+		const memories = ledger.runtimes(-1, heapOf).memLive;
+		return memories === 0 || (memories === 1 && !!memoryPool.slot.memory);
+	}
+	if (!rt.resetReuse() || rt.runtimeSerial !== memoryPool.serial) return false;
+	const memory = rt.memOf.get(rt.lastBootedPhp);
+	if (!memory) return false;
+	rt.resetting = true;
+	try {
+		dropRuntime();
+		const settled = await rt.spare.waitPending(1000, { keepOnTimeout: true });
+		if (settled === 'timeout') return 'busy';
+		return settled === 'settled' && memoryPool.slot.memory === memory;
+	} finally {
+		rt.resetting = false;
+	}
+}
+rt.retireForTransfer = retireForTransfer;
 const { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropSpent, dropRuntimeIdle } = createRuntimeLife(rt, {
 	get env() { return ENV; },
 	importsMemory,
+	isolateGateOn: () => rt.isolateGateOn === true,
 });
 // The admin memory trace of the request now running (#434, php/mem-trace.php): set by the
 // memTrace message at PHP shutdown, read once into the operator-only x-mem-trace header.
@@ -260,9 +298,10 @@ let runEpoch = 0;
 // the counts for the life of the isolate. The retirer's own count (rt.retirer.running) is unchanged: the stale run still counts
 // there, so its runtime is released when it ends. runRelease ends the head page request's phpPending hold (object-request.mjs).
 let liveRuns = 0;
+let gateWaiting = 0; // actor lock granted, another actor still owns the isolate lease
 let runRelease = null;
 // #3294: the actor drain ends before abort. A new SQLite engine takes only guarded, retired memory.
-const evictDrain = createEvictDrain({ counts: () => ({ pending: phpPending, running: liveRuns }), log: (e) => console.log(JSON.stringify({ ...e, iso: ISOLATE_ID })) });
+const evictDrain = createEvictDrain({ counts: () => ({ pending: phpPending, running: liveRuns + gateWaiting }), log: (e) => console.log(JSON.stringify({ ...e, iso: ISOLATE_ID })) });
 let phpShedRefusedLogged = false;
 // #714: the overflowed requests this Worker isolate holds in flight now (PHP_OVERFLOW_MAX_HELD caps it).
 let ovHeld = 0;
@@ -331,7 +370,10 @@ async function abandonRun(info = {}) {
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage, { ended: true }) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 	// #4863: the ended run waits in a table rebuild with foreign keys off. The next run would skip its cascades: reset the
 	// object, and keep the lock so that no run starts before the reset.
-	if (dbState.sqlStorage && resetIfForeignKeysOff(dbState.sqlStorage)) return;
+	if (dbState.sqlStorage && resetIfForeignKeysOff(dbState.sqlStorage)) {
+		isolatePhpGate?.forceRelease(rt, 'abandon-run-foreign-keys');
+		return;
+	}
 	ocReqForget(oc, () => ENV);
 	mailState.tickMail = null;
 	cron.cronMoreGate = null;
@@ -351,12 +393,44 @@ async function abandonRun(info = {}) {
 			r();
 		}, ENDED_R2_DELETE_MS); })]);
 	} catch { /* the files stay in the bucket */ } finally { clearTimeout(timer); }
+	// A stuck run may never reach its own finally. Fence its isolate lease
+	// before the actor lock admits another request.
+	isolatePhpGate?.forceRelease(rt, 'abandon-run');
 	freeHead({ epoch: runEpoch });
 }
-function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, ctx = null, endOnCancel = false, staleAction = 'wait' } = {}) {
+const replicaSnapshotTag = Object.freeze({ replica: true });
+function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, held = false, signal = null, priority = 0, ctx = null, endOnCancel = false, staleAction = 'wait', gate = true } = {}) {
 	if (held) return fn();
+	const queuedAt = Date.now();
 	return phpLock.run(
 		async () => {
+			// An image capture holds the primary's actor lock for SQLite, but
+			// allocates no PHP memory and does not need the isolate lease.
+			const gateEpoch = runEpoch;
+			const gateOn = gate && rt.isolateGateOn === true && tag !== replicaSnapshotTag;
+			let releaseIsolate = null;
+			if (gateOn) gateWaiting++;
+			try {
+				releaseIsolate = gateOn ? await isolatePhpGate.enter(rt, rt.retireForTransfer, {
+					identity: rt.objectIdentity,
+					reader: rt.readerIndex >= 0,
+					waitMs: rt.readerIndex >= 0 ? 0 : 15000,
+					priority: rt.readerIndex < 0,
+					signal,
+				}) : null;
+			} finally {
+				if (gateOn) gateWaiting--;
+			}
+			if (gateOn && !releaseIsolate) {
+				const reason = rt.readerIndex >= 0 ? isolatePhpGate.readerRefusalReason(rt) : null;
+				console.log(JSON.stringify({ m: 'isolate-php-gate', event: 'refused', iso: ISOLATE_ID,
+					reader: rt.readerIndex ?? null, failed: isolatePhpGate.failed, reason: reason ?? 'other' }));
+				return ISOLATE_PHP_SHED;
+			}
+			try {
+				if (gateOn && (gateEpoch !== runEpoch || signal?.aborted ||
+					(shedMs > 0 && Date.now() - queuedAt >= shedMs) ||
+					(recheck && (await recheck())?.late))) return PHP_SHED;
 			// #1277 (the main measurement): with PF_TRACE_PHP_RUNS=1 only, one m: php-run line per run (php-run-trace.mjs).
 			const runTrace = phpRunTraceOn(ENV);
 			const runStart = runTrace ? Date.now() : 0;
@@ -371,6 +445,9 @@ function withPhp(fn, { shedMs = 0, tag = null, shedWhy = null, recheck = null, h
 				rt.retirer.runEnd();
 				if (runEp === runEpoch) liveRuns--;
 				if (runTrace) console.log(JSON.stringify(phpRunLine(ISOLATE_ID, runStart, Date.now(), tag)));
+			}
+			} finally {
+				releaseIsolate?.();
 			}
 		},
 		{
@@ -451,6 +528,7 @@ function handleMessage(raw, epoch = runEpoch) {
 // Boot reads these bindings after awaits and from the PHP message callback.
 const bootContext = {
 	rt, lfs, packs, stats, ledger, heapOf, reuseActive, dropRuntime, dropRuntimeIdle, remoteOn, handleMessage,
+	isolateId: ISOLATE_ID, get isolatePhpGate() { return isolatePhpGate; }, isolateGateOn: () => rt.isolateGateOn === true,
 	assets: { wasmModule, loader, siteZip, opcacheZip, OPCACHE_BOOT, OPCACHE_REMOTE, SITE_REMOTE },
 	get env() { return ENV; },
 	// The pack store's storage (pagefeather#3176): a getter the store reads on EVERY call, so it is always the storage of the object
@@ -461,7 +539,12 @@ const bootContext = {
 	get dbHandler() { return dbHandler; },
 	get runEpoch() { return runEpoch; },
 };
-const boot = (origin) => bootRuntime(origin, bootContext);
+// A reader image is rebuildable. Drop it before a fresh PHP heap is allocated.
+const replicaState = { image: null };
+const boot = (origin) => {
+	replicaState.image = null;
+	return bootRuntime(origin, bootContext);
+};
 const wpCliRuntime = { withPhp, boot, dropRuntime, dropRuntimeIdle, oc, runEpoch: () => runEpoch, takeSettle };
 
 // Upload state belongs to the Worker. Read the live bindings when an R2 operation uses them.
@@ -703,6 +786,58 @@ const site = {
 			// sent with it reaches the object first.
 			const forwardYield = templateLookupForwardYield(req.method, url);
 			if (forwardYield) await new Promise((resolve) => setTimeout(resolve, forwardYield));
+			const readers = readerCount(env);
+			if (readers && eligible(req, pageCacheRoute(req, url, env))) {
+				let reason = 'refused';
+				let attemptedReader = null, fallbackGateReason = null;
+				const picked = takeReader(readers, siteOrigin(env, url));
+				if (picked) {
+					const { index, release } = picked;
+					attemptedReader = index;
+					const attempt = (async () => {
+						try {
+							const id = env.PHP_RUNTIME.idFromName('pf-reader-' + index);
+							const reader = env.PHP_RUNTIME.get(id, env.PHP_LOCATION ? { locationHint: env.PHP_LOCATION } : undefined);
+							const copy = new Request(req.url, { headers: req.headers });
+							copy.headers.set(ORIGIN_HEADER, siteOrigin(env, url));
+							for (const key of [SENT_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER, CALL_HEADER,
+								START_BY_HEADER, 'x-pf-req', 'x-pf-turnstile-result']) copy.headers.delete(key);
+							const read = await reader.replicaPage(copy);
+							if (read?.fallback) {
+								reason = read.fallback;
+								fallbackGateReason = read.gateReason || null;
+								console.log(JSON.stringify({ m: 'replica', event: 'primary-fallback', reader: index,
+									reason, ...(fallbackGateReason ? { gateReason: fallbackGateReason } : {}) }));
+							} else if (read) {
+								reason = 'success';
+								if (env.DOSQL_READER_METRICS === 'on') {
+									const out = new Response(read.response.body, read.response);
+									out.headers.set('x-pf-reader', String(index));
+									out.headers.set('x-pf-reader-tables', String(read.tables));
+									out.headers.set('x-pf-reader-queries', String(read.queries));
+									return out;
+								}
+								return read.response;
+							}
+						} catch (e) {
+							reason = readerFallbackReason(e);
+							console.log(JSON.stringify({ m: 'replica', event: 'primary-fallback', reader: index, reason }));
+						} finally { release(reason); }
+					})();
+					// A disconnect does not leave the reader lease held.
+					ctx.waitUntil(attempt.then(() => {}, () => {}));
+					const served = await attempt;
+					if (served) return served;
+				} else reason = 'memory-cooldown';
+				if (env.DOSQL_READER_METRICS === 'on') {
+					const primary = await toPhpObject(req, env, url, ctx);
+					const out = new Response(primary.body, primary);
+					out.headers.set('x-pf-fallback', reason);
+					if (attemptedReader !== null) out.headers.set('x-pf-fallback-reader', String(attemptedReader));
+					if (fallbackGateReason) out.headers.set('x-pf-fallback-gate', fallbackGateReason);
+					return out;
+				}
+			}
 			return toPhpObject(req, env, url, ctx);
 		}
 		// Spike: time N sequential D1 statements from where this Worker runs.
@@ -831,7 +966,7 @@ const phpRequestContext = {
 
 const objectRequestContext = {
 	retireForReset,
-	sqlImport, PHP_ENGINE, ENGINE_RECYCLE_MIB, BUILD_ID, dbState, fault, WRITE_LOSS_EVENT, oc,
+	sqlImport, PHP_ENGINE, ENGINE_RECYCLE_MIB, BUILD_ID, dbState, replicaState, fault, WRITE_LOSS_EVENT, oc,
 	stats, dropRuntime, memIdOf, ledgerSnapshot, headroomLedger, ISOLATE_ID, siteOrigin, phpLock,
 	phpShedMs, runEndedResponse, withPhp, packs, turnstileSlot, wpCliRuntime, r2State, mailState,
 	PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER,
@@ -841,7 +976,7 @@ const objectRequestContext = {
 	get dbHandler() { return dbHandler; },
 	get phpPending() { return phpPending; },
 	set phpPending(value) { phpPending = value; },
-	get phpRunning() { return liveRuns; }, // #3294: PHP runs executing now in this epoch (cron legs too), for /_evict
+	get phpRunning() { return liveRuns + gateWaiting; }, // include a granted actor waiting for the isolate lease
 	get evictDrain() { return evictDrain; }, // #3294: the drain of this isolate
 	get runRelease() { return runRelease; },
 	set runRelease(value) { runRelease = value; },
@@ -905,8 +1040,13 @@ async function handle(req, env, url, spikeOk, maxBody, ctx) {
 }
 
 return {
-	site, siteOrigin, purge, stats, mailState, evictDrain, retireForReset, undo, deleteFrameR2,
+	site, siteOrigin, purge, stats, mailState, evictDrain, retireForReset, undo, deleteFrameR2, rt,
 	objectRequestContext, runtimeAlarmContext,
+	replicaState, retireAfterAbort, runtimeLive,
+	scheduleSnapshot: async fn => {
+		const result = await withPhp(fn, { tag: replicaSnapshotTag, staleAction: 'shed' });
+		return result === PHP_SHED ? { fallback: 'primary-busy' } : result;
+	},
 	attachStorage: (storage, env) => attachOcToken(oc, storage, env),
 	get phpPending() { return phpPending; },
 	get ENV() { return ENV; },
@@ -927,14 +1067,38 @@ export class PhpRuntime extends DurableObject {
 		super(ctx, env);
 		this.#engine = env.DB_IN_DO === 'on' ? createEngine() : worker;
 		this.#engine.ENV = env;
+		const readers = readerCount(env);
+		const primaryObject = env.DB_IN_DO === 'on' && typeof ctx.id?.equals === 'function' &&
+			ctx.id.equals(env.PHP_RUNTIME.idFromName('php-0'));
+		if (env.DB_IN_DO === 'on') {
+			const engine = this.#engine;
+			engine.rt.isolateGateOn = readers > 0;
+			if (readers) {
+				engine.rt.readerIndex = readerIndex(env, ctx.id);
+				engine.rt.objectIdentity = ctx.id.toString();
+				ensureIsolatePhpGate().register(engine.rt, engine.rt.objectIdentity);
+			}
+		}
 		if (env.DB_IN_DO === 'on') this.#engine.attachStorage(ctx.storage, env); // #3851: the object-cache site token
 		if (env.DB_IN_DO === 'on') resettable(ctx.storage, (why) => ctx.abort(why)); // #4863: foreign keys that stayed off
+		const retirePrevious = readers ? previousRetirement(memoryPool, ctx.id.toString(), this.#engine.retireAfterAbort) : null;
 		const { undo, deleteFrameR2 } = this.#engine;
 		// A new object can reuse the module after ctx.abort(). Its predecessor's
 		// recovered flag and in-memory frame belong to the previous instance.
-		if (env.DB_IN_DO === 'on' && env.REAL_TRANSACTIONS !== 'off') ctx.blockConcurrencyWhile(async () => {
-			await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2);
-		});
+		if (env.DB_IN_DO === 'on' && (env.REAL_TRANSACTIONS !== 'off' || primaryObject && !readers))
+			ctx.blockConcurrencyWhile(async () => {
+				if (retirePrevious) await retirePrevious();
+				if (env.REAL_TRANSACTIONS !== 'off') await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2);
+				// Turning readers off also removes their write watchers. No request
+				// frame is open after recovery, and the drop is one transaction.
+				if (primaryObject && !readers) {
+					try {
+						discardReplicaJournalIfPresent(ctx.storage);
+					} catch {
+						console.log(JSON.stringify({ m: 'replica', event: 'journal-discard-failed', reason: 'readers-off' }));
+					}
+				}
+			});
 	}
 	requestPurge(opts) {
 		return requestObjectPurge(this.ctx, opts);
@@ -1040,6 +1204,35 @@ export class PhpRuntime extends DurableObject {
 		}
 		const d = idleDecision({ now, intervalMs: Number(env.CRON_INTERVAL_MS || 60000), streak: Number(st.n) || 0, emailRush: false, wp, as, mailNext: this.mailNext, selfTick: cronSelfTickOn(env) });
 		return { ...d, streak: Number(st.n) || 0, wp, as };
+	}
+
+	committedImage(version) {
+		if (!readerCount(this.env) || !this.ctx.id.equals(this.env.PHP_RUNTIME.idFromName('php-0'))) return null;
+		const state = this.#engine.replicaState;
+		return observe(this, version, this.#engine.scheduleSnapshot, () => {
+			try {
+				const storage = this.ctx.storage;
+				return refreshImage(state, (previous, progress) => storage.transactionSync(() =>
+					capture(storage.sql, previous, this.env.DOSQL_READER_BLOCKS === 'on', true, progress)));
+			} catch (error) {
+				if (error instanceof UnsupportedReaderSchemaError) {
+					// Unsupported schema cannot safely keep the write watchers.
+					// refreshImage backs off later calls without rescanning.
+					try { discardReplicaJournalIfPresent(this.ctx.storage); }
+					catch { console.log(JSON.stringify({ m: 'replica', event: 'journal-discard-failed', reason: 'unsupported-schema' })); }
+					return { fallback: 'unsupported-schema' };
+				}
+				const reason = error instanceof ReaderBudgetError ? error.reason : 'other';
+				console.log(JSON.stringify({ m: 'replica', event: 'image-unavailable', reason }));
+				return null;
+			}
+		}, this.#engine.runtimeLive);
+	}
+
+	replicaPage(request) {
+		return serveReader(this, request,
+			target => fetchRuntimeObject.call(target, this.#engine.objectRequestContext, request),
+			ISOLATE_ID, () => isolatePhpGate.readerRefusalReason(this.#engine.rt));
 	}
 
 	fetch(raw) {

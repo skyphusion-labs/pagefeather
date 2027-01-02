@@ -13,6 +13,7 @@ function db() {
 		CREATE TABLE wp_blobby (id INTEGER PRIMARY KEY, b BLOB) STRICT;
 		CREATE TABLE _cf_KV (k TEXT PRIMARY KEY, v BLOB);
 		CREATE TABLE _wp_undo_log (id INTEGER PRIMARY KEY);
+		CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER);
 		CREATE TABLE "_wp_sqlite_global_variables" (name TEXT PRIMARY KEY, value TEXT);`);
 	const ins = d.prepare('INSERT INTO wp_posts (post_title, post_content) VALUES (?, ?)');
 	for (let i = 1; i <= 1234; i++) ins.run(`t${i}`, i % 7 ? `c${i}` : null);
@@ -31,7 +32,7 @@ const adapter = (d) => (sql, ...b) => {
 // node:sqlite returns objects by column name; a duplicate column name would be lost, so the
 // adapter above needs unique names, which "__rowid" keeps.
 
-test('the export lists user tables only: never sqlite_, _cf_ or _wp_undo; the driver metadata is included', () => {
+test('#3793 the export lists user tables only: never sqlite_, _cf_, _wp_undo or reader journal; driver metadata is included', () => {
 	const t = exportTables(adapter(db()));
 	assert.deepEqual(t, ['_wp_sqlite_global_variables', 'wp_blobby', 'wp_posts', 'wp_term_relationships']);
 });

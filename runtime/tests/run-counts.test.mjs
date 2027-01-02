@@ -12,8 +12,8 @@ const src = engineSrc();
 const fn = (start, end) => { const a = src.indexOf(start); const b = src.indexOf(end, a + start.length); assert.ok(a >= 0 && b > a, start); return src.slice(a, b); };
 
 test('the drain reads the runs of this epoch, which abandonRun ends', () => {
-	assert.match(src, /createEvictDrain\(\{ counts: \(\) => \(\{ pending: phpPending, running: liveRuns \}\)/, 'the drain reads phpPending and liveRuns');
-	assert.match(src, /get phpRunning\(\) \{ return liveRuns; \}/, '/_evict reads the same count');
+	assert.match(src, /createEvictDrain\(\{ counts: \(\) => \(\{ pending: phpPending, running: liveRuns \+ gateWaiting \}\)/, 'the drain waits for live PHP and a granted actor waiting for the isolate lease');
+	assert.match(src, /get phpRunning\(\) \{ return liveRuns \+ gateWaiting; \}/, '/_evict reads the same count');
 	const abandon = fn('async function abandonRun(', '\n}\n');
 	// #1633 owns the line right after the epoch (the mail hold, request-mail-fate.test.mjs); the counts end next, still before any await.
 	assert.match(abandon, /runEpoch\+\+;\n\tholdEndedRunMail\(\);\n\tliveRuns = 0;/, 'abandonRun ends the run count with the epoch, before any await');

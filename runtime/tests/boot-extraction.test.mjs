@@ -35,6 +35,25 @@ test('a refused boot releases the caller’s boot slot before instantiating', as
 	assert.equal(drops, 1);
 });
 
+test('a failed gated boot fails the isolate lease and drops the boot slot once', async () => {
+	const rt = { bootGen: 0, runtimeSerial: 0, memoryPool: { serial: 0 },
+		spare: createSpare(), gateDecisions: 0 };
+	let fails = 0, drops = 0;
+	const gate = { failed: false, leaseToken: () => 1, assertOwner: () => true,
+		fail() { fails++; return true; } };
+	const ctx = bootContext(rt, {
+		assets: { wasmModule: null, loader: null },
+		isolateGateOn: () => true, isolatePhpGate: gate,
+		ledger: { runtimes: () => ({ retiredMemMiB: 0, memLive: 0 }) },
+		dropRuntime() { drops++; rt.bootPromise = null; },
+	});
+	rt.bootPromise = boot(origin, ctx);
+	await assert.rejects(rt.bootPromise);
+	assert.equal(fails, 1);
+	assert.equal(drops, 1);
+	assert.equal(rt.bootPromise, null);
+});
+
 test('a boot superseded during instantiation wait returns the replacement for its origin', async () => {
 	const existing = { handler: {} };
 	const { promise, resolve } = Promise.withResolvers();

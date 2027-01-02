@@ -119,6 +119,15 @@ class D1_PDO extends PDO {
 	}
 
 	public function d1( $sql, array $params = array() ) {
+		// The SQLite translator emits literal SQL mode reads on every boot.
+		// A reader can return a lone ASCII literal without crossing the PHP
+		// bridge. No expressions, parameters, escapes or database access.
+		if ( defined( 'PF_SQLITE_READER' ) && PF_SQLITE_READER && ! $params &&
+			preg_match( "/\ASELECT '([A-Z_,]{1,256})'(?: AS `(@@SESSION[.]sql_mode)`)?\z/", $sql, $literal ) ) {
+			$column = $literal[2] ?? ( "'" . $literal[1] . "'" );
+			return array( 'ok' => true, 'columns' => array( $column ), 'rows' => array( array( $literal[1] ) ),
+				'changes' => 0, 'last_row_id' => 0, 'blob' => false );
+		}
 		$is_select = 1 === preg_match( '/^\s*SELECT\b/i', $sql );
 		$schema    = false !== stripos( $sql, '_wp_sqlite_mysql_information_schema_' );
 		$cacheable = $is_select && 0 === preg_match( '/random\(|\'now\'|current_(timestamp|date|time)|last_insert_rowid|changes\(/i', $sql );

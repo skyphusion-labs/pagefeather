@@ -14,7 +14,7 @@
 
 export const EXPORT_DEFAULT_LIMIT = 500;
 export const EXPORT_MAX_LIMIT = 2000;
-const SKIP = /^(sqlite_|_cf_|_wp_undo)/;
+const SKIP = /^(sqlite_|_cf_|_wp_undo|_wp_replica_dirty$)/;
 
 export class ExportError extends Error {}
 
