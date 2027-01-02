@@ -1,10 +1,11 @@
 // The Experiment 1 runner: cold and warm samples on throwaway sites that already exist. README.md holds the rules.
 //
 //   node runner.mjs config --in <rendered wrangler config> --out <new file> --approach a|b    files only
-//   node runner.mjs plan   --cell 1..4 [--cold 36] [--warm 200]                               prints the size, no network
+//   node runner.mjs plan   --cell 1..4 [--cold 36] [--warm 200]     both sittings together, prints the size, no network
 //   node runner.mjs run    --setup setup.json --page front --out run.jsonl --until <UTC time>
 //                          [--purpose result|pilot|trial] [--cold n] [--warm n]
-//   The sizes default to 36 and 200 for a result, 20 and 0 for a pilot, 3 and 3 for a trial.
+//   A run is one sitting. The sizes of a sitting default to 18 and 100 for a result, 10 and 200 for a pilot, 3 and 3 for a trial.
+//   A result and a pilot need a second sitting 4 hours later, with the sites in the setup file in the reverse order.
 //
 // setup.json: { "cell": 1, "account": "<id>", "sites": [{ "copy": "1", "name": "cold-...", "url": "https://..." }, ...] }
 // Environment: CLOUDFLARE_API_TOKEN, and COLD_OPERATOR_TOKEN, COLD_ADMIN_USER, COLD_ADMIN_PASS of the throwaway sites.
@@ -15,7 +16,7 @@ import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 export class Refusal extends Error {}
@@ -64,7 +65,7 @@ export function plan(cell, cold = 36, warm = 200) {
 		return { page, uploads: 2 * cold, quiet: 2 * quiet, warm: page === 'start' ? 0 : 2 * warm, quietWaitMin: (2 * quiet * QUIET_MS) / 60000 };
 	});
 	const sum = (k) => pages.reduce((a, p) => a + p[k], 0);
-	return { cell: Number(cell), ...CELLS[cell], copies: 2, pages, uploads: sum('uploads'), samples: sum('uploads') + sum('quiet') + sum('warm'), quietWaitMin: sum('quietWaitMin') };
+	return { cell: Number(cell), ...CELLS[cell], copies: 2, sittings: 2, pages, uploads: sum('uploads'), samples: sum('uploads') + sum('quiet') + sum('warm'), quietWaitMin: sum('quietWaitMin') };
 }
 
 // ---------- one request ----------
@@ -182,7 +183,8 @@ export function cloudflare({ account, token, fetchImpl = fetch, sleep = (ms) => 
 		},
 		/**
 		 * logs: invocation logs are on and nothing is sampled out; without this no sample can join. vars: the plain
-		 * settings of the deployed version. text: the same with the full values, for differ() only; it is never written.
+		 * settings of the deployed version. text: the same with the full values, for differ() only.
+		 * full: every binding with its ids. text and full are never written; the start line has only a keyed digest of them.
 		 */
 		async settings(name) {
 			const r = await call('GET', `/accounts/${account}/workers/scripts/${name}/settings`);
@@ -200,7 +202,7 @@ export function cloudflare({ account, token, fetchImpl = fetch, sleep = (ms) => 
 			for (const k of ['host', 'hostname']) if (r.placement && r.placement[k]) text[`placement.${k}`] = r.placement[k];
 			return {
 				logs: o.enabled === true && l.enabled === true && l.invocation_logs === true && full(o.head_sampling_rate) && full(l.head_sampling_rate),
-				vars, text, placement: place, limits: r.limits || {}, bindings: bound.map((x) => `${x.type} ${x.name}`),
+				vars, text, full: bound, placement: place, limits: r.limits || {}, bindings: bound.map((x) => `${x.type} ${x.name}`),
 				compat: [r.compatibility_date, ...(r.compatibility_flags || [])],
 			};
 		},
@@ -226,8 +228,8 @@ export function checkSetup(s, purpose) {
 	if (!s || !CELLS[s.cell]) throw new Refusal('setup: cell is 1 to 4');
 	if (!/^[0-9a-f]{32}$/.test(s.account || '')) throw new Refusal('setup: account is not an account id');
 	const sites = Array.isArray(s.sites) ? s.sites : [];
-	const want = purpose === 'pilot' ? 1 : 2;
-	if (sites.length !== want) throw new Refusal(`setup: a ${purpose} run needs ${want} site(s)`);
+	const want = 2;
+	if (sites.length !== want) throw new Refusal(`setup: a ${purpose} run needs ${want} sites`);
 	for (const x of sites) {
 		if (!/^[a-z0-9-]+$/.test(x.name || '') || !x.name.startsWith(NAME_PREFIX)) throw new Refusal(`setup: a site name must start with ${NAME_PREFIX}`);
 		const u = new URL(x.url);
@@ -236,12 +238,15 @@ export function checkSetup(s, purpose) {
 	if (new Set(sites.map((x) => x.name)).size !== want || new Set(sites.map((x) => String(x.copy))).size !== want) throw new Refusal('setup: two sites share a name or a copy');
 }
 
+/** Cold samples of each kind and warm ones, per copy in one sitting. A result may have more, a pilot has exactly these. */
+export const SIZES = Object.freeze({ result: [18, 100], pilot: [10, 200], trial: [3, 3] });
+
 /**
- * One page, every kind, all copies, in one slot. Each round of each copy: a new isolate, its warm samples, then a
+ * One sitting of one page: every kind, both copies, in one slot. A result and a pilot are two sittings. Each round of each copy: a new isolate, its warm samples, then a
  * quiet sample on b-dosql. The order of the copies flips each round. deps holds every side effect.
  */
 export async function run(cfg, deps) {
-	const { setup, page, purpose = 'result', cold = 36, warm = 200, untilMs } = cfg;
+	const { setup, page, purpose = 'result', cold = SIZES.result[0], warm = SIZES.result[1], untilMs } = cfg;
 	const { send, api, write, sleep, now, load, nonce: newNonce } = deps;
 	if (!['result', 'pilot', 'trial'].includes(purpose)) throw new Refusal('--purpose is result, pilot or trial');
 	checkSetup(setup, purpose);
@@ -250,8 +255,8 @@ export async function run(cfg, deps) {
 	if (!(untilMs > now())) throw new Refusal('--until is not in the future');
 	if (!(cold >= 1) || !(warm >= 0)) throw new Refusal('--cold and --warm are counts');
 	const warmAll = page === 'start' ? 0 : warm;
-	if (purpose === 'result' && (cold < 36 || (page !== 'start' && warmAll < 200))) throw new Refusal('a result needs at least 36 cold and 200 warm samples per copy');
-	if (purpose === 'pilot' && (cold !== 20 || page !== 'front')) throw new Refusal('a pilot is 20 cold samples of each kind on the front page');
+	if (purpose === 'result' && (cold < SIZES.result[0] || (page !== 'start' && warmAll < SIZES.result[1]))) throw new Refusal('a result needs at least 18 cold and 100 warm samples per copy in each sitting');
+	if (purpose === 'pilot' && (cold !== SIZES.pilot[0] || warmAll !== SIZES.pilot[1] || page !== 'front' || Number(setup.cell) !== 1)) throw new Refusal('a pilot is 10 cold samples of each kind and 200 warm ones per copy in each sitting, on the front page of cell 1');
 	const quietClient = () => { if (load() >= MAX_LOAD) throw new Refusal(`the load average is ${MAX_LOAD} or more`); };
 	quietClient();
 	const kinds = kindsOf(setup.cell, page);
@@ -273,8 +278,11 @@ export async function run(cfg, deps) {
 	}
 	const unlike = differ(settings[sites[0].copy], settings[sites.at(-1).copy]);
 	if (unlike.length) throw new Refusal(`the two copies do not have the same settings: ${unlike.join(', ')}`);
-	const { text: _unwritten, ...shown } = settings[sites[0].copy];
-	write({ t: 'start', run: runId, cell: Number(setup.cell), approach, woo: CELLS[setup.cell].woo, page, purpose, cold, warm: warmAll, kinds, copies: sites.map((s) => s.copy), settings: shown, at: now() });
+	// Shows that a later sitting has the same site, full values and binding ids, without showing any of them.
+	const digest = (s, got) => createHmac('sha256', cfg.operatorToken).update(JSON.stringify([s.name, got], (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v))).digest('hex').slice(0, 16);
+	const same = Object.fromEntries(sites.map((s) => [s.copy, digest(s, settings[s.copy])]));
+	const { text: _text, full: _full, ...shown } = settings[sites[0].copy];
+	write({ t: 'start', run: runId, cell: Number(setup.cell), approach, woo: CELLS[setup.cell].woo, page, purpose, cold, warm: warmAll, kinds, copies: sites.map((s) => s.copy), settings: shown, same, at: now() });
 
 	const ask = async (site, kind, round) => {
 		inSlot();
@@ -344,7 +352,9 @@ export async function run(cfg, deps) {
 			}
 		}
 		for (const s of sites) {
-			const changed = differ(settings[s.copy], await api.settings(s.name));
+			const got = await api.settings(s.name);
+			const changed = differ(settings[s.copy], got);
+			if (!changed.length && digest(s, got) !== same[s.copy]) changed.push('a binding');
 			if (changed.length) throw new Refusal(`copy ${s.copy}: the settings changed during the run: ${changed.join(', ')}`);
 		}
 	} catch (e) {
@@ -388,7 +398,7 @@ export async function main(argv, env = process.env) {
 	if (fs.existsSync(out)) throw new Refusal('the --out file exists');
 	let fd; // opened at the first record, so a refused start leaves no file
 	const purpose = o.purpose || 'result';
-	const [cold, warm] = { pilot: [20, 0], trial: [3, 3] }[purpose] || [36, 200];
+	const [cold, warm] = SIZES[purpose] || SIZES.result;
 	const end = await run({
 		setup, page: need(o, 'page'), purpose, cold: count(o.cold, cold), warm: count(o.warm, warm), untilMs: Date.parse(until),
 		operatorToken: need(env, 'COLD_OPERATOR_TOKEN', ''), adminUser: env.COLD_ADMIN_USER, adminPass: env.COLD_ADMIN_PASS,

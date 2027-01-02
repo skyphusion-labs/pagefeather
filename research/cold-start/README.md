@@ -2,7 +2,7 @@
 
 **The question.** When a visitor meets a site that has no running PHP, where does the time go, and which change removes the most of it: fewer pack fetches, fewer PHP starts, or a PHP start from a saved memory image?
 
-This is a research track. It changes no product code. It is a method, written on 2027-01-01 before any result exists. There are no results here yet. Each result will go to `docs/results/runs/<issue>-<slug>.md`.
+This is a research track. It changes no product code. It is a method, written on 2027-01-01 before any result existed. On 2027-01-02 the noise limit was changed, after the [copy check](../../docs/results/runs/5346-identical-copies.md) and before any result of an experiment. "Each copy against itself" says what changed. No experiment has a result yet. Each result goes to `docs/results/runs/<issue>-<slug>.md`.
 
 Code references are to `main` at `9cfd80cfb`.
 
@@ -10,7 +10,7 @@ Four labels are used below:
 
 - **Rule**: fixed before the first sample. It is not loosened after a result is seen.
 - **Method correction**: the first draft of the method would have measured the wrong thing. The correction does not change a pass or stop number.
-- **Decided**: the maintainer chose this on 2027-01-01, before the first sample. It is now a rule.
+- **Decided**: the maintainer chose this on 2027-01-01, or on the date beside it, before the first sample of the experiment. It is now a rule.
 - **Open decision**: the maintainer must choose. The step that depends on it does not run before that.
 
 ## Words
@@ -60,22 +60,37 @@ Each one is explained in its own section.
 | Decision | It blocks |
 | --- | --- |
 | Which kind of cold decides 1b, and if both pages must pass | Experiment 1b |
-| The alarm of arm 2, and one more arm for the flag | Experiment 2b |
+| The alarm of arm 2, one more arm for the flag, and the order and the noise check of the arms | Experiment 2b |
 
 ## Rules for every run
 
 1. Every experimental feature is off in every arm, except the one thing that the arm tests. Each run lists the settings that it read back from the deployed version.
 2. Log capture starts before the first sample and stays on to the end. To start or stop `wrangler tail` can replace a site's objects, and that makes cold starts of its own (#5175).
-3. One change per arm. Both arms have the same build, database placement, data and client. The arms alternate.
+3. One change per arm. Both arms have the same build, database placement, data and client. An experiment that compares the times of two arms runs both on the same copies, and goes back to the first arm at the end ("Each copy against itself"). Experiment 2a is different: its result is warm or cold, not a time, and its arms run side by side on different sites.
 4. Every attempt stays in the data: failures, retries and resets too. A change that is faster and fails more is a fail.
 5. A page that answers 200 after a retry still counts its failed attempt. The run records `x-isolate-retry`, `x-isolate-reset` and the platform text "Durable Object's isolate exceeded its memory limit and was reset." A count of `boot` = 1 lines alone misses them, because a start that dies writes no line.
 6. Sites are throwaway sites on `workers.dev`. They are removed by exact name. The account lists are compared before and after.
 7. Each number is a median with its sample count, the middle half and the worst value. Each result says what it cannot show. 36 samples are too few for a firm 95th percentile.
 8. No other build, test or agent runs on the client machine during a timed run. No other load run uses the same Cloudflare account during a hosted run. If one starts, stop. That cell is void.
 9. A three-sample trial checks the tools first. A pilot then sizes the run. The numbers of both are thrown away.
-10. A cell that is not finished when its time slot ends is thrown away. Finished cells are kept. A page and kind is never split across slots.
+10. A cell that is not finished when its time slot ends is thrown away. Finished cells are kept. One sitting of a page is never split across slots.
 11. Every sample, cold or warm, opens a new connection. If not, connection setup looks like a cost of a cold page.
 12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split.
+
+## Each copy against itself
+
+**Why.** Six identical copies were up to 71% apart on a cold page, and the same copies were slow again 4 hours later ([#5346](../../docs/results/runs/5346-identical-copies.md)). So two copies tell you which copies you got, as much as what you changed.
+
+**Decided 2027-01-02, after the copy check and before any result of an experiment.** The first method compared two unchanged copies with each other, and both had to be within 10%. Identical copies do not pass that at any sample size. The number stays 10%. What is compared changes:
+
+- **Sitting** (Experiment 1 and its pilot). One run of a page on both copies, in one slot. Each page has two sittings on the same sites. The second starts at least 4 hours after the first and lists the copies in the reverse order. Nothing is deployed between them, apart from the nonce. The site, the build and the settings must be the same.
+- **Noise limit.** For each page, kind and copy, the medians of the two sittings differ by 10% or less. A copy is never compared with another copy.
+- **Copies are never pooled.** Each copy has its own numbers and passes or fails on its own. A result gives both, and the difference between the copies beside them. That difference decides nothing.
+- **Arms** (Experiments 1b and 3c). Both arms run on the same copies, in three blocks: first arm, second arm, first arm. The two blocks of the first arm are the noise check: they must agree within 10% on each copy. They take the place of the two sittings, so the second one starts at least 4 hours after the first one and lists the copies in the reverse order. The second arm is compared with both blocks of the first arm together, on the same copy. Most copies were some percent faster in the second round of the copy check, and a change that all copies share does not go away when a copy is compared with itself. That is why the first arm comes back.
+
+**What it cannot show.** Two copies do not show how sites differ, or what a typical site gets. Two sittings can miss a change that comes and goes. The copy check covered uploads of the same code with a new nonce. It did not test if a copy keeps its speed after a deploy of other code, so an arm that needs other code is only safe if the first arm comes back to its own numbers. Even then, the copy can have been slower or faster only while the other code ran.
+
+**Approach A against b-dosql.** These are always different sites, so no copy can be compared with itself. Experiment 1 explains the gap inside each approach. It does not say which approach is faster, and a result must not put the two times side by side as if it did. From the spread of the six copies, and if approach A spreads as much, a comparison needs about 14 copies of each for a 25% difference in total time, and about 75 for 10%.
 
 ## Kinds of cold
 
@@ -110,11 +125,11 @@ Method corrections for a new isolate:
 
 **Pages.** The front page, `wp-admin/` and `edit.php`. The WooCommerce cells add `admin.php`. The front page is a guest request with a unique `nocache` value, so no page cache answers it. Admin pages use one login, made before the samples, and keep its cookie. Requests for other files, such as `favicon.ico`, are not samples.
 
-**Sample.** At least 36 cold of each kind and 200 warm, per page and copy. The noise limit below says how the cold number is set.
+**Sample.** At least 36 cold of each kind and 200 warm, per page and copy: 18 and 100 in each of two sittings. The pilot can set larger numbers.
 
-**Control.** The same pages warm, and a second, unchanged copy of the site with the same sample size. The two copies alternate.
+**Control.** The same pages warm, in the same sitting on the same copy. The second sitting checks that the copy did not change. A second copy gets the same samples, and the two copies alternate. It shows if the split is the same on another copy.
 
-**Size.** At 36 cold samples, one copy of all four cells needs 504 uploads (14 pages x 36). Two copies need 1,008. The quiet samples add 2.1 hours of waiting per copy. The pilot, the start-only samples and a larger cold number add to this. So the experiment runs one cell at a time. Cell 1 needs 216 uploads for both copies, and 72 more for the start-only page. Both copies of a page run in the same slot, so a change between slots cannot look like a difference between copies.
+**Size.** At 36 cold samples, one copy of all four cells needs 504 uploads (14 pages x 36). Two copies need 1,008. The quiet samples add 2.1 hours of waiting per copy. The pilot, the start-only samples and a larger cold number add to this. So the experiment runs one cell at a time. Cell 1 needs 216 uploads for both copies, and 72 more for the start-only page. Cell 1 has four pages, so it has eight sittings. At the smallest size, one with quiet samples takes about 25 minutes, going by the speed of the copy check.
 
 **How the gap is split.**
 
@@ -139,6 +154,7 @@ Checks on the split:
 - Report the explained share with and without part 1, because part 1 is itself a remainder.
 - Report how many requests have a client total below Cloudflare's wall time. That wall time may include work after the response. Do not turn a negative part into 0 without saying so.
 - Both invocations of a b-dosql request must be joined, or the sample is not split.
+- The perf line must be in the same object invocation as the request's first line, or the sample is not joined. In the first trial, 1 of 60 samples had it in another invocation, and the CPU of the first one alone was about half of that of the other samples (#5346).
 
 **Pack wait and the one added timer.** Use the existing fields first. Until the timer exists, pack wait stays in the rest. Add the timer only if the pass rule is missed without it. It is the only timer that may be added. It gives an upper limit, because the engine reads packs ahead and CPU can run while a fetch is open. `rfMs` adds up fetches that overlap. It can be longer than the whole request, so it is never used as a part.
 
@@ -148,26 +164,27 @@ Checks on the split:
 
 On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A cold request's start and PHP times hold the fetch waits and leave out most CPU. The pack wait timer still works there, because a fetch moves the clock.
 
-**Tools.** They are in this folder and are tested offline. They have not run on a hosted site yet, so a three-sample trial comes first (rule 9). Split the trial too: it shows if the join to Cloudflare's log works. A trial never passes.
+**Tools.** They are in this folder and are tested offline. They ran on hosted b-dosql sites in the first trial and the copy check. They have not run on approach A, so a three-sample trial comes first there (rule 9). Split the trial too: it shows if the join to Cloudflare's log works. A trial never passes.
 
 | File | What it does |
 | --- | --- |
 | `entry-b.mjs`, `entry-a.mjs`, `wrap.mjs` | The product's own entry with each invocation marked: which upload answered (the nonce), and the request number in its isolate. They add one header and one log line to a request that carries `x-perf-id` and the operator token, and nothing to other requests. Use them on a throwaway site only |
+| `copies.py` | Reads the copy check: how far apart six identical copies are, and if it lasts. Files only |
 | `runner.mjs config` | Copies a rendered deploy config and points `main` at the test entry. Files only |
-| `runner.mjs plan` | Prints the uploads, samples and waiting time of a cell |
-| `runner.mjs run` | Takes the samples of one page, both copies and all kinds, in one slot. It works on sites that exist, and it creates and deletes none |
+| `runner.mjs plan` | Prints the uploads, samples and waiting time of a cell, for both sittings |
+| `runner.mjs run` | Takes one sitting: the samples of one page, both copies and all kinds, in one slot. It works on sites that exist, and it creates and deletes none |
 | `split.py logs` | Exports Cloudflare's CPU and wall time and a few log lines of each request. It keeps no URL, header or other text |
-| `split.py split` | Joins, splits and checks one page by the rules below |
-| `split.py pilot` | Sets the cold number from the pilot |
+| `split.py split` | Joins, splits and checks the two sittings of one page by the rules below |
+| `split.py pilot` | Sets the sample numbers from the two sittings of the pilot |
 
 How the tools apply the rules, fixed before any result:
 
 - The order of steps for one site:
   1. Run the deploy tool one time, with `OBSERVABILITY=full`, `THROWAWAY=1` and the `VARIANT` of the cell: `b-dosql`, or `a` for approach A. Always name it, because the default is `b-do`, which is in no cell, and `runner.mjs config` does not see the difference. The tool sets up the site and turns its logs on.
   2. Run `runner.mjs config` on the rendered config. Write the output to `runtime/wrangler.deploy.<name>-entry.toml`, because `runner.mjs config` refuses other names.
-  3. Deploy that config with `deploy/wr`, with the operator token as the secret `SPIKE_TOKEN`. Use the same token for all copies.
+  3. Deploy that config with `deploy/wr`, with the operator token as the secret `SPIKE_TOKEN`. Use the same token for all copies and both sittings.
   4. Set the same admin password on all copies with `POST /_admin-password`. Try again until it works, because an object can keep the old code for some minutes.
-  5. Start the runner. Each new-isolate sample is then a new value of `COLD_NONCE`. This does not call `/_install` or `/_activate`, and the log settings stay on.
+  5. Start the runner. For the second sitting, put the sites in the setup file in the reverse order. Each new-isolate sample is then a new value of `COLD_NONCE`. This does not call `/_install` or `/_activate`, and the log settings stay on.
 - Deploy each site with `OBSERVABILITY=full` and `THROWAWAY=1` (`deploy/observability.sh`). The runner refuses a site without full invocation logs, and `OBSERVABILITY=1` is not enough: it leaves the invocation logs off.
 - Each site URL must be on the `workers.dev` subdomain of the named account. The runner reads the subdomain from Cloudflare and checks this before the first request, because each request carries the operator token.
 - A quiet sample does not count when the request before it failed, or had a recycle or reset marker.
@@ -177,36 +194,59 @@ How the tools apply the rules, fixed before any result:
 - A request that Cloudflare or the gateway retried is not a sample, because its time holds two attempts. It stays in the data and in the counts, and the runner makes a new cold start for the sample. If only the log shows the second run, the split leaves that sample out, and the page cannot pass. Resets that a retry hid are counted from the log.
 - The run stops, and the cell is thrown away, after 5 failed requests in a row, after 3 tries for one cold sample, when a new version does not answer within 330 s, when the old version still answers after that time, when a site does not stay warm, when the client's load average is 8 or more, at the end of the time slot, when an answer carries no proof, or when the settings changed during the run.
 - The run file lists the settings read back from the deployed version. The list holds the plain variables, the placement, the limits, the names of the bindings and the compatibility date. Both copies must have the same ones, apart from a copy's own site name. A text value is compared in full, but, apart from the location, it is listed only as set.
-- Each copy must pass the 80% rule on its own, against its own warm samples. The cold and the warm noise limits must hold too.
-- The difference between two medians is the gap divided by the smaller one. The table below uses the same definition.
-- The start-only page is `/wp-content/index.php`. It is a PHP file with only a comment, so PHP starts through the normal path and WordPress does not load. The answer must be empty. It runs once per approach, in cells 1 and 2, with 36 samples on each copy.
+- Each copy must pass the 80% rule on its own, against its own warm samples. Its parts are means over the samples of both sittings. The cold and the warm noise limits must hold too, on each copy. `split.py` refuses two sittings that are not on the same sites, build and settings, in the reverse order, 4 hours apart. Both copies must have one build, made from committed code. It compares the build that each answer names, the object on b-dosql, and a digest for each copy in the run file. The digest covers the site's name, the full text values, the database host and the ids of the bindings, and shows none of them. It does not see a change behind a binding, such as a new database host in the same Hyperdrive configuration.
+- The difference between two medians is the gap divided by the smaller one.
+- The start-only page is `/wp-content/index.php`. It is a PHP file with only a comment, so PHP starts through the normal path and WordPress does not load. The answer must be empty. It runs once per approach, in cells 1 and 2, with 36 samples on each copy, 18 in each sitting.
 - The WooCommerce page is `admin.php?page=wc-admin`, with the setup wizard already skipped.
 
 `tests/` holds the offline tests. The bundle test needs `npm ci` in `deploy/tools`.
 
-**Noise limit.** The medians of the two unchanged copies differ by 10% or less, for each page and kind.
+**Noise limit.** On each copy, the medians of the two sittings differ by 10% or less, for each page and kind, cold and warm.
 
-At 36 samples this limit will often fail when nothing is wrong. Random draws from earlier approach A server times (the `rc1212` b11 set, 3,000 draws per page, from 31 to 121 requests in each pool) show how often two equal copies differ by more than 10%:
+**Decided 2027-01-02.** The limit stays at 10%, and it now compares a copy with itself. The copy check can only say roughly if 10% is fair, because it has 12 samples per copy and kind, 6 in each round:
 
-| Page | Cold, 36 samples | Warm, 36 samples | Cold, 100 samples | Warm, 100 samples |
-| --- | --- | --- | --- | --- |
-| Front page | 26% | 57% | 8% | 37% |
-| `edit.php` | 17% | 40% | 4% | 20% |
-| `admin.php` | 29% | 55% | 9% | 35% |
+- On the cold page, no copy changed by more than 10% in total time between the rounds.
+- On the warm page, copies 3 and 4 changed by 26% and 30%. Chance alone can do that with 6 samples, so this does not show a real change. It also does not show that there was none.
+- To see what chance does with more samples, all six copies were put together, each sample divided by the median of its own copy. Two random sets then had medians more than 10% apart in under 1% of the draws at 18 cold samples, in 2% to 7% at 100 warm ones, and in about 1% or less at 200 warm ones. Drawn for one copy alone, the warm number was much higher for some copies, but 12 samples are too few for that.
 
-Those requests ran under load, so a quiet site may vary less.
+So warm time is the most likely one to go over the limit, and a pilot checks it.
 
-**Decided.** The limit stays at 10%. Each page and copy gets 200 warm samples. The cold number comes from a pilot, and is never below 36.
+**Pilot.** Two copies of cell 1, front page, two sittings by the rules above. Each sitting has 10 samples of each cold kind and 200 warm ones per copy. That is about 17 minutes, going by the speed of the copy check. `split.py pilot` does two things:
 
-How the pilot sets it: take 20 cold samples of each kind on the front page of one copy. Draw two sets from them at random, 3,000 times, at 36, 72 and 108 samples. Use the smallest size where the two medians differ by more than 10% in at most 5% of the draws. If 108 is not enough, stop and ask the maintainer. The pilot's samples are not used in a result. 20 samples give only a rough view of the spread.
+- **Does a copy agree with itself?** Each copy and kind must be within the noise limit. If one is not, stop and ask the maintainer. This can also fail by chance: in about 1 pilot in 16 to 1 in 8, by the same draws. Those draws assume that a copy does not change at all between sittings, and they mix the copies, so the true number can be higher.
+- **How many samples?** Divide each sample by the median of its own sitting, so that only the spread is left. Draw two sets at random, 3,000 times, at 18, 36 and 54 cold samples and at 100, 200 and 400 warm ones. Use the smallest size where the two medians differ by more than 10% in at most 5% of the draws, for the copy and kind that needs the most. If the largest size is not enough, stop and ask the maintainer.
+
+The 5% is for one copy and one kind. A b-dosql page has six of these (two copies, three kinds), so a good page can go over the limit by chance more often: up to 26% if all six are at 5%. That is why a page is done again one time before it stops the cell.
+
+The sizes are per copy and sitting, so a page gets twice as many. They hold for every page, but only the front page was tested. The pilot's samples are not used in a result.
 
 **Pass.** Named parts explain at least 80% of the gap.
 
-**Stop.** Two rounds over the noise limit, or still under 80% after the one added timer.
+**Stop.** A page is over the noise limit, is done again one time with two new sittings, and is over it again. Or it is still under 80% after the one added timer.
 
 **On a fail.** Write up what was measured, and drop Experiment 3.
 
 **What it cannot show.** It does not show behaviour under load, other regions, or other database hosts. The database share depends on the host, so each approach A result names its host.
+
+### Copy check before the pilot
+
+**Why.** In the first hosted trial, two identical copies were 24% to 52% apart on the cold WordPress pages, always in the same direction (#5346). More samples do not make a difference smaller when it belongs to the copy. A pilot on one copy cannot see it. This check came before the pilot, and the pilot at that time used one copy. The check itself did not change the noise limit. Its [result](../../docs/results/runs/5346-identical-copies.md) led to "Each copy against itself".
+
+**Questions.** How far apart are identical copies? Does the same copy stay slow some hours later?
+
+**Method.** Six copies of cell 1 (b-dosql, plain WordPress), from one build, with the same settings. Front page only. Two rounds, at least 4 hours apart, on the same sites. Each round is six runs of `runner.mjs` with `--purpose trial`. Round 1 uses these pairs in this order: 1-2, 3-4, 5-6, 4-1, 6-3, 2-5. Round 2 uses the same pairs in the reverse order. So in each round a copy is in two runs, with two different partners. It is listed first in one of them, because the copy listed first opens the run. In the first trial, copy 1 was always listed first. One request at a time.
+
+**Sample.** In each round, 6 new-isolate, 6 quiet-object and 6 warm samples per copy, 3 in each run.
+
+**Reading, decided before the first sample.** `copies.py` does it, for client time and for CPU time. The CPU time of the two cold kinds is the main number.
+
+- How far apart: the median of each copy and of each of its runs, the widest difference, and how many of the 15 pairs are more than 10% apart.
+- The copies differ if random labels spread the mean ranks of the copies as much as the real labels do in under 5% of 10,000 draws. It uses the median of each run, not each sample, because samples of one run are close in time. It uses the 4 runs of a copy from both rounds. The same number for each round is shown, but two runs per copy are few, so a high number there does not show that the copies are equal.
+- The difference lasts if at least two thirds of the pairs that are more than 10% apart in round 1 are so again in round 2, with the same copy slower. With fewer than 5 such pairs in round 1 there is no answer. One slow copy alone makes 5 pairs.
+- The rank correlation of the copy medians between the rounds is shown, but it decides nothing. Copies of equal speed have a random order, so it is often low when one slow copy stays slow.
+- A run that stops is thrown away and done again one time, in its place in the order. If it stops again, the round has no result. A sample that ran twice or does not join its logs is left out and counted. A run with fewer than 2 samples of a kind left on a copy gives no result.
+
+**What it cannot show.** The cause. Nothing in the logs names the machine. Six copies give only a rough view of how common a slow copy is. If only one copy is slow in each round, it is the same one by chance in 1 of 6 cases, so "lasts" on 5 pairs is weak. It says nothing about WooCommerce or approach A.
 
 ## Experiment 1b: fewer pack fetches on b-dosql
 
@@ -214,15 +254,17 @@ How the pilot sets it: take 20 cold samples of each kind on the front page of on
 
 **Arms.** `PACK_STORE=on` and `PACK_STORE=off`, same build. Set both by hand and read them back, because the deploy tool turns the store on when it cannot read the account's plan.
 
-**Sample.** 36 cold pages per arm, plain WordPress, front page and `edit.php`.
+**Order.** Three blocks on the same two copies: `off`, `on`, `off` ("Each copy against itself"). The second `off` block starts at least 4 hours after the first one. Only a setting changes, not the code.
+
+**Sample.** 36 cold pages per arm and copy, plain WordPress, front page and `edit.php`. The `off` arm has 18 in each of its two blocks.
 
 **Method correction.** The store is filled per build and per page. Keep the build id fixed. Load each page once to fill the store and report that load separately. A counted sample in the `on` arm has read packs from the store (`psHit` is above 0), has written none (`psPut` is 0) and has read no bad one (`psBad` is 0). Without the `psHit` check, a store that does nothing would pass. A `pack-store` log line with `off` voids the sample. Report the fetch count (`rfN`) for both arms. A nonce is a setting, not part of the build, so read the build id back after each upload.
 
-**Pass.** The cold median falls by at least 25%, with no added memory resets or failed pages.
+**Pass.** The cold median falls by at least 25% on each copy, against its own two `off` blocks together. Those two blocks agree within 10% on each copy. There are no added memory resets or failed pages.
 
 **Open decision.** The pass rule does not say which kind of cold it means, or if both pages must pass. The proposal: 36 samples of each kind, the quiet-object median falls by at least 25% on both pages, and the new-isolate median is not worse on either.
 
-**Stop.** An arm has two more memory resets than its control.
+**Stop.** An arm has two more memory resets than its control. Or the two `off` blocks do not agree, all three blocks are done again one time, and they do not agree again. Then there is no result.
 
 **On a fail.** Leave the Paid default alone. Then weigh a hot set (#1570).
 
@@ -267,7 +309,7 @@ Only b-dosql, and only its main object.
 How the tools apply the rules, fixed before any result:
 
 - The shipped arm has no `CRON_INTERVAL_MS`, or the default of 60000. The pushed-out arm has 86400000, the longest that the product takes. Any other setting that differs between the sites is refused. Deploy with `OBSERVABILITY=full` and `THROWAWAY=1`, as in Experiment 1.
-- All sites run side by side, so both arms meet the same hour. This takes the place of arms that alternate. A site and its partner in the other arm take the gaps in the same order. Each round holds every gap once, in an order drawn from a seed that the run file keeps.
+- All sites run side by side, so both arms meet the same hour. A site and its partner are different copies, and copies can differ in speed. That matters less here, because the result is warm or cold, not a time. A site and its partner in the other arm take the gaps in the same order. Each round holds every gap once, in an order drawn from a seed that the run file keeps.
 - The page is the front page, with a new `nocache` value each time. The page after one gap is also the page before the next one.
 - A gap runs from the last byte of one answer to the start of the next request. Work that the site does after its answer makes the real quiet time a little shorter.
 - A gap starts only from a good page. If that page failed, was retried, or ended PHP itself (`x-runtime-recycled`), the runner loads another one first, 5 s later after a failure. After 3 pages that answered and still cannot start a gap, the run stops. If each of them ended PHP itself, that goes to #394.
@@ -300,6 +342,8 @@ Runs only if 2a says so. Only b-dosql, and only its main object.
 **Open decision.** Arm 3 changes two things. To follow the one-change rule it needs one more arm: the flag on, with no timer.
 
 **Method correction.** The flag must be set where the deploy tool writes flags (`deploy/render-conf.sh`). A flag in `runtime/wrangler.toml` does not reach a deployed site. Read it back from the deployed version. Run the full test suite with the flag on.
+
+**Open decision.** All arms run on the same copies, and arm 1 comes back at the end, because arms 2 and 3 need other code or flags. The 10% limit is for times, and here the result is a count of warm gaps. So three things must be decided before the first sample: the order of the three or four arms, how the 20 gaps of arm 1 are divided over its two blocks, and how far apart the two counts may be.
 
 **Sample.** 20 gaps of 900 s per arm, then one 24 hour soak on the better arm.
 
@@ -350,7 +394,7 @@ The same work as 3a, with the image fetched in pieces. Restore it, then serve th
 
 ### 3c. Hosted
 
-- **Arms.** Image on and off, same build, on an approach A WooCommerce store and a plain b-dosql site. Same pages and sample as Experiment 1, then a 30 minute mixed load.
+- **Arms.** Image on and off, same build, on an approach A WooCommerce store and a plain b-dosql site. Same pages and sample as Experiment 1, in three blocks on the same copies: off, on, off ("Each copy against itself"). Then a 30 minute mixed load.
 - **Baseline.** The best result of 1b and 2b, not today's `main`.
 - **Pass.** The cold front page median is at most half of the control, no other page is slower, and failed requests and lost writes are no higher.
 - **Drop if** the front page is not halved after one round of tuning.

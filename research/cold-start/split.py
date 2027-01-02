@@ -2,8 +2,10 @@
 """Experiment 1: the log export, the split and the pilot. README.md holds the rules and the meaning of each part.
 
     python3 -B split.py logs  --setup setup.json --run run.jsonl --out logs.jsonl   (CF_OBS_READ_TOKEN, CLOUDFLARE_ACCOUNT_ID)
-    python3 -B split.py split --run run.jsonl --logs logs.jsonl                     files only
-    python3 -B split.py pilot --run pilot.jsonl                                     files only
+    python3 -B split.py split --run one.jsonl --logs one-logs.jsonl --run two.jsonl --logs two-logs.jsonl    files only
+    python3 -B split.py pilot --run one.jsonl --run two.jsonl                       files only
+
+A result and a pilot are two sittings of the same two copies, so they take two runs. A trial takes one.
 
 `logs` keeps numbers, ids and a few log lines of each request. It never saves a URL, a header or any other text.
 """
@@ -12,6 +14,8 @@ import argparse, collections, importlib.util, json, os, random, statistics as st
 HERE = os.path.dirname(os.path.abspath(__file__))
 PARTS = ('network', 'hop', 'db', 'pack', 'cpu', 'rest')
 NOISE, PASS, OVER, JOINED = 0.10, 0.80, 1.10, 0.90
+APART_MS = 4 * 3600 * 1000  # from the start of one sitting to the start of the next
+MIN = {'cold': 18, 'warm': 100}  # the smallest result, per copy and sitting
 MODEL = {'gateway': 'stateless', 'object': 'durableObject'}  # Cloudflare's $workers.executionModel of each place
 LINE = {'m', 'id', 'at', 'nonce', 'seq', 'tier', 'boot', 'iso', 'dbMs', 'dbN', 'phpMs', 'wallMs', 'bootWaitMs', 'rfN', 'rfMs', 'rfFail',
         'rsN', 'rsMs', 'rsFail', 'kind', 'attempt'}
@@ -79,7 +83,7 @@ def save_logs(setup, rows, to, pick=project):
 def joiner(logs):
     """Lookups by id: one invocation, the perf line, ran more than once, lost to a reset. An invocation is found through the request id of the line that names the id."""
     inv, marks, perf = collections.defaultdict(list), collections.defaultdict(lambda: collections.defaultdict(set)), collections.defaultdict(list)
-    reset, runs = set(), collections.Counter()
+    reset, runs, home = set(), collections.Counter(), collections.defaultdict(set)
     for e in logs:
         if e.get('inv'):
             inv[e.get('rid'), e.get('model')].append(e)
@@ -90,10 +94,11 @@ def joiner(logs):
             reset.add(e['line']['id'])
         else:
             perf[e['line']['id']].append(e['line'])
+            home[e['line']['id']].add(e.get('rid'))
 
     def one(rid, place):
         keys = marks[rid][place] if rid in marks else set()
-        if len(keys) != 1:
+        if len(keys) != 1 or (place == 'object' and home[rid] - keys):  # the perf line in another invocation: the CPU is in two parts (#5346)
             return None
         got = inv.get((next(iter(keys)), MODEL[place]), [])
         ok = len(got) == 1 and all(isinstance(got[0].get(k), (int, float)) for k in ('cpu', 'wall'))
@@ -168,89 +173,142 @@ def header(rows, purpose):
     return heads[0]
 
 
-def split(rows, logs):
-    h = header(rows, ('result', 'trial'))
-    reqs = [r for r in rows if r['t'] == 'req']
-    one, perf_of, twice, was_reset = joiner(logs)
+def sittings(runs, purpose):
+    """The start lines of the runs of one page. A result and a pilot are two sittings of the same copies, in the reverse order, hours apart."""
+    heads = [header(rows, purpose) for rows in runs]
+    first = heads[0]
+    want = 1 if first['purpose'] == 'trial' else 2
+    if len(heads) != want:
+        raise SystemExit('refused: a %s is %d sitting(s), not %d' % (first['purpose'], want, len(heads)))
+    for h in heads[1:]:
+        unlike = [k for k in ('purpose', 'cell', 'page', 'cold', 'warm', 'kinds', 'settings', 'same') if h.get(k) != first.get(k)]
+        if unlike:
+            raise SystemExit('refused: the sittings differ in %s' % ', '.join(unlike))
+        if h['copies'] != first['copies'][::-1]:
+            raise SystemExit('refused: the second sitting does not have the same copies in the reverse order')
+        if h['run'] == first['run'] or h['at'] - first['at'] < APART_MS:
+            raise SystemExit('refused: the sittings start less than 4 hours apart')
+    if want == 2 and not all(set(h.get('same') or ()) == set(h['copies']) for h in heads):
+        raise SystemExit('refused: a start line has no digest of its sites, so nothing shows that the sittings have the same ones')
+    marks = [{(r['copy'], m.get('obj'), m.get('build')) for r in rows if r['t'] == 'req' and r['accepted'] for m in [r.get('object') or r['gateway']]} for rows in runs]
+    if any(m != marks[0] for m in marks):  # a site that was made again, or has other code, is not the same copy
+        raise SystemExit('refused: the sittings are not on the same objects and build')
+    if want == 2 and any(build is None for m in marks for _, _, build in m):
+        raise SystemExit('refused: an answer does not name its build')
+    builds = {build for m in marks for _, _, build in m}
+    if want == 2 and (len(builds) != 1 or any('-dirty' in b for b in builds)):  # a dirty id does not say which code it is
+        raise SystemExit('refused: the copies do not have one clean build')
+    return heads
+
+
+def samples(rows, h, copy, kind):
+    """The accepted samples of one copy and kind in one sitting, or a refusal when the count is not the planned one."""
+    ok = [r for r in rows if r['t'] == 'req' and r['copy'] == copy and r['kind'] == kind and r['accepted']]
+    want = h['warm'] if kind == 'warm' else h['cold']
+    if len(ok) != want:
+        raise SystemExit('refused: copy %s has %d %s samples, not %d' % (copy, len(ok), kind, want))
+    return ok
+
+
+def split(runs):
+    """runs: [(rows, logs)], one for each sitting. Each copy is judged against itself; the copies are never pooled."""
+    heads = sittings([rows for rows, _ in runs], ('result', 'trial'))
+    h, kinds = heads[0], heads[0]['kinds'] + (['warm'] if heads[0]['warm'] else [])
+    if h['purpose'] == 'result' and (h['cold'] < MIN['cold'] or (h['page'] != 'start' and h['warm'] < MIN['warm'])):
+        raise SystemExit('refused: a result has at least %(cold)d cold samples of each kind and %(warm)d warm ones per copy and sitting' % MIN)
+    joins = [joiner(logs) for _, logs in runs]
     out = {'purpose': h['purpose'], 'cell': h['cell'], 'approach': h['approach'], 'woo': h['woo'], 'page': h['page'], 'kinds': {}, 'copies': {}, 'problems': []}
     bad = out['problems'].append
     med, hid = {}, set()
     for copy in h['copies']:
-        mine = [r for r in reqs if r['copy'] == copy]
-        o = out['copies'][copy] = {'attempts': len(mine), 'failed': sum(1 for r in mine if r.get('failed')),
-                                   'retried': sum(1 for r in mine if 'x-isolate-retry' in r['h']), 'reset': sum(1 for r in mine if 'x-isolate-reset' in r['h'] or r.get('failed') == 'memory-reset' or was_reset(r['id'])),
-                                   'notSamples': dict(collections.Counter(r['why'] for r in mine if r.get('why'))), 'kinds': {}}
+        mine = [(r, j) for (rows, _), j in zip(runs, joins) for r in rows if r['t'] == 'req' and r['copy'] == copy]
+        o = out['copies'][copy] = {'attempts': len(mine), 'failed': sum(1 for r, _ in mine if r.get('failed')),
+                                   'retried': sum(1 for r, _ in mine if 'x-isolate-retry' in r['h']), 'reset': sum(1 for r, j in mine if 'x-isolate-reset' in r['h'] or r.get('failed') == 'memory-reset' or j[3](r['id'])),
+                                   'notSamples': dict(collections.Counter(r['why'] for r, _ in mine if r.get('why'))), 'kinds': {}}
         split_of = {}
-        for kind in h['kinds'] + (['warm'] if h['warm'] else []):
-            ok = [r for r in mine if r['kind'] == kind and r['accepted']]
-            want = h['warm'] if kind == 'warm' else h['cold']
-            if len(ok) != want:
-                raise SystemExit('refused: copy %s has %d %s samples, not %d' % (copy, len(ok), kind, want))
-            hidden = [r for r in ok if twice(r['id'])]
-            if hidden:  # Cloudflare ran it again and the answer did not say so: two attempts in one time
-                bad('copy %s, %s: %d samples ran more than once, so they are left out and the page cannot pass' % (copy, kind, len(hidden)))
-                ok = [r for r in ok if r not in hidden]
-                hid.add(kind)
-                if not ok:
+        for kind in kinds:
+            parts, totals, hidden = [], [], 0
+            for (rows, _), (one, perf_of, twice, _reset) in zip(runs, joins):
+                ok = samples(rows, h, copy, kind)
+                once = [r for r in ok if not twice(r['id'])]
+                hidden += len(ok) - len(once)
+                if not once:
                     raise SystemExit('refused: copy %s has no %s sample that ran once' % (copy, kind))
-            parts = [p for p in (parts_of(r, h['approach'], one, perf_of) for r in ok) if p]
-            med[copy, kind] = st.median(r['totalMs'] for r in ok)
-            k = o['kinds'][kind] = {'clientMs': summary([r['totalMs'] for r in ok]), 'joined': len(parts),
-                                    'belowWall': sum(p['below'] for p in parts), 'cpuMs': summary([p['cpuRaw'] for p in parts]),
-                                    'outerWarm': sum(1 for r in ok if kind != 'warm' and r['gateway']['seq'] > 1)}
-            if len(parts) >= JOINED * len(ok):
+                totals.append([r['totalMs'] for r in once])
+                parts += [(r, parts_of(r, h['approach'], one, perf_of)) for r in once]
+            if hidden:  # Cloudflare ran it again and the answer did not say so: two attempts in one time
+                bad('copy %s, %s: %d samples ran more than once, so they are left out and the page cannot pass' % (copy, kind, hidden))
+                hid.add(kind)
+            n, outer_warm = len(parts), sum(1 for r, _ in parts if kind != 'warm' and r['gateway']['seq'] > 1)
+            parts = [p for _, p in parts if p]
+            med[copy, kind] = st.median(x for t in totals for x in t)
+            k = o['kinds'][kind] = {'clientMs': summary([x for t in totals for x in t]), 'sittingMs': [round(st.median(t), 1) for t in totals], 'joined': len(parts),
+                                    'belowWall': sum(p['below'] for p in parts), 'cpuMs': summary([p['cpuRaw'] for p in parts]), 'outerWarm': outer_warm}
+            if len(totals) == 2:
+                d = differ(*(st.median(t) for t in totals))
+                k.update(difference=round(d, 3), noiseOk=d <= NOISE)
+                if d > NOISE:
+                    bad('copy %s, %s: its two sittings differ by %.1f%%' % (copy, kind, 100 * d))
+            if len(parts) >= JOINED * n:
                 split_of[kind] = parts
             else:
                 k['noSplit'] = 'under 90% joined'
-                bad('copy %s, %s: under 90%% joined (%d of %d)' % (copy, kind, len(parts), len(ok)))
+                bad('copy %s, %s: under 90%% joined (%d of %d)' % (copy, kind, len(parts), n))
         for kind in h['kinds']:
             if kind in split_of and 'warm' in split_of:
                 o['kinds'][kind]['split'] = gap(split_of[kind], split_of['warm'])
     a, b = h['copies']
-    for kind in h['kinds'] + (['warm'] if h['warm'] else []):
-        d = differ(med[a, kind], med[b, kind])
-        out['kinds'][kind] = k = {'difference': round(d, 3), 'noiseOk': d <= NOISE}
-        if not k['noiseOk']:
-            bad('%s: the two copies differ by %.1f%%' % (kind, 100 * d))
+    each = [out['copies'][c]['kinds'] for c in h['copies']]
+    for kind in kinds:
+        out['kinds'][kind] = {'copiesApart': round(differ(med[a, kind], med[b, kind]), 3)}  # shown, never a limit: identical copies differ (#5346)
     for kind in h['kinds'] if h['warm'] else []:
-        s = [out['copies'][c]['kinds'][kind].get('split') for c in h['copies']]
-        k = out['kinds'][kind]
-        k['pass'] = h['purpose'] == 'result' and not hid and bool(all(x and x['valid'] and x['explained'] >= PASS for x in s) and k['noiseOk'] and out['kinds']['warm']['noiseOk'])
+        good = lambda c: c[kind].get('noiseOk') and c['warm'].get('noiseOk') and 'split' in c[kind] and c[kind]['split']['valid'] and c[kind]['split']['explained'] >= PASS
+        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and all(bool(good(c)) for c in each)
     if h['purpose'] != 'result':
         bad('this is a trial: it shows that the join works, and its numbers are thrown away')
     return out
 
 
 # ---------- pilot ----------
-def pilot(rows, draws=3000, sizes=(36, 72, 108), seed=1):
-    h = header(rows, ('pilot',))
-    if h['page'] != 'front' or h['cold'] != 20:
-        raise SystemExit('refused: a pilot is 20 cold samples of each kind on the front page')
-    rng, out = random.Random(seed), {}
-    for kind in h['kinds']:
-        pool = [r['totalMs'] for r in rows if r['t'] == 'req' and r['kind'] == kind and r['accepted']]
-        if len(pool) != 20:
-            raise SystemExit('refused: %d %s samples, not 20' % (len(pool), kind))
-        over = {n: sum(differ(st.median(rng.choices(pool, k=n)), st.median(rng.choices(pool, k=n))) > NOISE for _ in range(draws)) / draws for n in sizes}
-        out[kind] = {'clientMs': summary(pool), 'over': over, 'size': next((n for n in sizes if over[n] <= 0.05), None)}
-    got = [v['size'] for v in out.values()]
-    return {'kinds': out, 'cold': None if None in got else max(got), 'next': 'stop and ask the maintainer' if None in got else 'use this size for every kind'}
+def pilot(runs, draws=3000, colds=(18, 36, 54), warms=(100, 200, 400), seed=1):
+    """The samples per copy and sitting, and if a copy agrees with itself in two sittings."""
+    heads = sittings(runs, ('pilot',))
+    h = heads[0]
+    if h['page'] != 'front' or h['cold'] != 10 or h['warm'] != 200 or h['cell'] != 1:
+        raise SystemExit('refused: a pilot is 10 cold samples of each kind and 200 warm ones per copy and sitting, on the front page of cell 1')
+    rng, out, why = random.Random(seed), {}, []
+    for copy in h['copies']:
+        for kind in h['kinds'] + ['warm']:
+            totals = [[r['totalMs'] for r in samples(rows, h, copy, kind)] for rows in runs]
+            d = differ(*(st.median(t) for t in totals))
+            pool = [x / st.median(t) for t in totals for x in t]  # each sitting around its own median, so that only the spread is left
+            over = {n: sum(differ(st.median(rng.choices(pool, k=n)), st.median(rng.choices(pool, k=n))) > NOISE for _ in range(draws)) / draws for n in (warms if kind == 'warm' else colds)}
+            size = next((n for n in over if over[n] <= 0.05), None)
+            out['%s %s' % (copy, kind)] = {'sittingMs': [round(st.median(t), 1) for t in totals], 'difference': round(d, 3), 'over': over, 'size': size}
+            if d > NOISE:
+                why.append('copy %s, %s: its two sittings differ by %.1f%%' % (copy, kind, 100 * d))
+            if size is None:
+                why.append('copy %s, %s: no size is enough' % (copy, kind))
+    most = lambda warm: None if why else max(v['size'] for k, v in out.items() if k.endswith('warm') == warm)
+    return {'kinds': out, 'coldPerSitting': most(False), 'warmPerSitting': most(True), 'why': why, 'next': 'stop and ask the maintainer' if why else 'use these sizes for every page'}
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('cmd', choices=('logs', 'split', 'pilot'))
-    for f in ('--run', '--setup', '--logs', '--out'):
-        ap.add_argument(f, required=f == '--run')
+    for f in ('--setup', '--out'):
+        ap.add_argument(f)
+    for f in ('--run', '--logs'):  # one of each for each sitting, in order
+        ap.add_argument(f, action='append', default=[], required=f == '--run')
     a = ap.parse_args(argv)
-    rows = lines(a.run)
+    runs = [lines(f) for f in a.run]
     if a.cmd == 'logs':
-        if not a.setup or not a.out:
-            ap.error('logs needs --setup and --out')
-        return save_logs(a.setup, rows, a.out)
-    if a.cmd == 'split' and not a.logs:
-        ap.error('split needs --logs')
-    print(json.dumps(split(rows, lines(a.logs)) if a.cmd == 'split' else pilot(rows), indent=2))
+        if not a.setup or not a.out or len(runs) != 1:
+            ap.error('logs needs --setup, --out and one --run')
+        return save_logs(a.setup, runs[0], a.out)
+    if a.cmd == 'split' and len(a.logs) != len(runs):
+        ap.error('split needs one --logs for each --run')
+    print(json.dumps(split(list(zip(runs, map(lines, a.logs)))) if a.cmd == 'split' else pilot(runs), indent=2))
     return 0
 
 
