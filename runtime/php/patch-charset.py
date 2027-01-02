@@ -123,10 +123,13 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 			return;
 		}
 		$keys = array();
+		// pagefeather#5354: by the schema of the child. A key can name its database (wp.p), and the record keeps that word as
+		// written; SQLite points each key at the table here.
 		$rows = $this->execute_sqlite_query(
 			sprintf(
-				'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE referenced_table_schema = ? AND referenced_table_name = ? COLLATE NOCASE',
-				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
+				'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND %s',
+				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) ),
+				$this->information_schema_builder->pf_live_key_rows( false )
 			),
 			array( $this->get_saved_db_name(), $table )
 		)->fetchAll( PDO::FETCH_NUM );
@@ -134,10 +137,10 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 			$keys[ $child ][ $constraint ][] = strtolower( $column );
 		}
 		$key = array_map( 'strtolower', $old );
-		sort( $key );
+		sort( $key, SORT_STRING ); // column names such as 1e1 and 10 are not numbers
 		foreach ( $keys as $child => $constraints ) {
 			foreach ( $constraints as $columns ) {
-				sort( $columns );
+				sort( $columns, SORT_STRING );
 				if ( $columns === $key ) {
 					throw $this->pf_alter_error( '42000', 1235, "This version of MySQL doesn't yet support 'a case-sensitive primary key of $table, which a foreign key of $child points to'" );
 				}
@@ -668,8 +671,9 @@ SHOW_NEW = """			$sql .= ' ' . $column['COLUMN_TYPE'];
 				// word as written; SQLite points each key at the table here.
 				$pf_rows = ! $pf_key ? array() : $this->execute_sqlite_query(
 					sprintf(
-						'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE',
-						$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $table_is_temporary, 'key_column_usage' ) )
+						'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND %s',
+						$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $table_is_temporary, 'key_column_usage' ) ),
+						$this->information_schema_builder->pf_live_key_rows( $table_is_temporary )
 					),
 					array( $database, $table_name )
 				)->fetchAll( PDO::FETCH_NUM );
