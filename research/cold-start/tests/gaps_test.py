@@ -195,7 +195,21 @@ class Logs(unittest.TestCase):
         for r in quiet:
             if 'boot' in r:
                 r['boot'] = 0
-        self.no(quiet, logs, 'shows 0 of the 0 starts')
+        # Sites that were warm from the start and stayed so: no start to test, and nothing that needs one.
+        self.assertIn('not the cause', G.judge([(quiet, logs)])['next'])
+        rows, logs = run_of({('shipped', 60): 10})
+        for r in rows:
+            if 'boot' in r:
+                r['boot'] = 0
+        self.no(rows, logs, 'shows 0 of the 0 starts')
+
+    def test_an_alarm_that_did_not_end_well_is_named(self):
+        rows, logs = run_of()
+        logs += [dict(rid='ar1-shipped-120-0-60', t=1, inv=1, outcome='exceededMemory'), dict(rid='ar1-shipped-120-1-60', t=1, inv=1, outcome='ok'), dict(rid='qr1-shipped-120-2', t=1, inv=1, outcome='canceled')]
+        rows[1]['failed'] = 'memory-reset'
+        rows.insert(5, dict(rows[4], id='v', result=None, why='other-request', failed='memory-reset'))
+        out = G.judge([(rows, logs)])
+        self.assertEqual((out['gaps']['shipped']['120']['alarmsNotOk'], out['gaps']['shipped']['300']['alarmsNotOk'], out['resetsOnOtherPages']), ({'exceededMemory': 1}, {}, 2))
 
     def test_the_command_line(self):
         with tempfile.TemporaryDirectory() as d:
@@ -256,6 +270,8 @@ class Logs(unittest.TestCase):
         event = lambda src: {'$metadata': {'requestId': 'q', 'type': 'cf-worker'}, '$workers': {}, 'timestamp': 5, 'source': src}
         self.assertEqual(G.project(event({'m': 'boot', 'origin': 'https://x'})), {'rid': 'q', 't': 5, 'line': {'m': 'boot'}})
         self.assertEqual(G.project(event(json.dumps({'m': 'cold-alarm', 'obj': 'o', 'build': 'b', 'url': 'u'})))['line'], {'m': 'cold-alarm', 'obj': 'o'})
+        ended = {'$metadata': {'requestId': 'q', 'type': 'cf-worker-event'}, '$workers': {'outcome': 'exceededMemory', 'event': {'url': 'u'}}, 'timestamp': 5}
+        self.assertEqual(G.project(ended), {'rid': 'q', 't': 5, 'inv': 1, 'outcome': 'exceededMemory'})
         page = {'m': 'cold', 'id': 'i', 'at': 'object', 'obj': 'o', 'seq': 2}
         self.assertEqual(G.project(event({**page, 'nonce': 'n', 'build': 'b', 'url': 'u'}))['line'], page)
         for src in ({'m': 'cron'}, {'m': ['boot']}, 'text', None, 5):

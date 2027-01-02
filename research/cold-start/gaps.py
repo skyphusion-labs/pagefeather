@@ -4,7 +4,7 @@
     python3 -B gaps.py logs  --setup setup.json --run run.jsonl --out logs.jsonl   (CF_OBS_READ_TOKEN, CLOUDFLARE_ACCOUNT_ID)
     python3 -B gaps.py judge --run run.jsonl --logs logs.jsonl [--run second.jsonl --logs second-logs.jsonl]   files only
 
-`logs` keeps ids, numbers and three kinds of log line: a marked page, an alarm, and a start of PHP. It never saves a URL,
+`logs` keeps ids, numbers, how each invocation ended, and three kinds of log line: a marked page, an alarm, and a start of PHP. It never saves a URL,
 a header or any other text. The second run is the one doubling of the sample, and only after a first run that asks for it.
 """
 import argparse, collections, importlib.util, json, os, sys
@@ -22,6 +22,9 @@ ALARM_BY = 120  # a request sets the shipped alarm at most 60 s ahead, so a gap 
 def project(event):
     """The whitelisted fields of one log event, or None. A line is told from the others of its invocation by its request id."""
     w, meta, src = event.get('$workers') or {}, event.get('$metadata') or {}, event.get('source')
+    rid = meta.get('requestId') or w.get('requestId')
+    if meta.get('type') == 'cf-worker-event':
+        return {'rid': rid, 't': event.get('timestamp'), 'inv': 1, 'outcome': w.get('outcome')}
     if isinstance(src, str):
         try:
             src = json.loads(src)
@@ -31,7 +34,7 @@ def project(event):
     if not isinstance(m, str) or m not in FIELDS:
         return None
     line = {k: src[k] for k in FIELDS[m] if isinstance(src.get(k), (int, float, str))}
-    return {'rid': meta.get('requestId') or w.get('requestId'), 't': event.get('timestamp'), 'line': line}
+    return {'rid': rid, 't': event.get('timestamp'), 'line': line}
 
 
 def share(part, whole):
@@ -68,8 +71,11 @@ def decide(warm, n, doubled):
 
 def read(rows, logs):
     """Each counted gap with the alarms inside it, and how much of the log could be read."""
-    pages, started, alarms = collections.defaultdict(list), set(), []
+    pages, started, alarms, ended = collections.defaultdict(list), set(), [], {}
     for e in logs:
+        if e.get('inv'):
+            ended[e['rid']] = e.get('outcome')
+            continue
         m = e['line']['m']
         if m == 'boot':
             started.add(e['rid'])
@@ -88,7 +94,8 @@ def read(rows, logs):
             # Both ends and the alarms are on Cloudflare's clock. An alarm during the first page counts as inside.
             obj, lo, hi = a[0]['line'].get('obj'), min(e['t'] for e in a), min(e['t'] for e in b)
             inside = [e for e in alarms if e['line'].get('obj') == obj and lo <= e['t'] <= hi]
-            g.update(alarms=len(inside), started=sum(e['rid'] in started for e in inside))
+            g.update(alarms=len(inside), started=sum(e['rid'] in started for e in inside),
+                     notOk=[ended[e['rid']] for e in inside if ended.get(e['rid'], 'ok') != 'ok'])
         gaps.append(g)
     # The start of PHP by a page is known from the page itself, so it tests whether a start can be seen in the log.
     boots = [i for i, r in asked.items() if r.get('boot') == 1 and i in pages]
@@ -132,6 +139,7 @@ def judge(runs):
                  'startedByAnother': sum(g.get('boot') == 0 for g in lost),  # PHP was lost, and not this page started it again
                  'joined': len(on), 'withAlarm': sum(g['alarms'] > 0 for g in on), 'alarms': sum(g['alarms'] for g in on),
                  'alarmStartedPhp': sum(g['started'] > 0 for g in on),
+                 'alarmsNotOk': dict(collections.Counter(x for g in on for x in g['notOk'])),  # a memory reset of an alarm shows here
                  'noAlarm': {'n': sum(not g['alarms'] for g in on), 'warm': sum(not g['alarms'] and g['result'] == 'warm' for g in on)},
                  'notSamples': dict(collections.Counter(r['why'] for r in void)), 'memLive': {k: S.summary(v) for k, v in mem.items() if v}}
             out['gaps'][arm][str(gap)] = o
@@ -142,7 +150,9 @@ def judge(runs):
             elif arm == 'out' and o['withAlarm']:
                 out.setdefault('notes', []).append('out, %s s: %d gap(s) had an alarm all the same; read noAlarm too' % (gap, o['withAlarm']))
     out['startsSeen'] = {'n': boots, 'inLog': seen, 'share': share(seen, boots)}
-    if not boots or seen < NEEDED * boots:
+    out['resetsOnOtherPages'] = sum(r.get('failed') == 'memory-reset' for rows, _ in runs for r in rows if r['t'] == 'prime' or (r['t'] == 'gap' and not r['result']))
+    # With no start to test and no gap lost, no alarm can have started PHP either: that would have lost its gap.
+    if seen < NEEDED * boots or (not boots and any(g['result'] == 'lost' for g in gaps)):
         bad.append('the log shows %d of the %d starts of PHP that the pages report' % (seen, boots))
     if h['purpose'] != 'result':
         bad.append('this is a trial: it shows that the tools work, and its numbers are thrown away')

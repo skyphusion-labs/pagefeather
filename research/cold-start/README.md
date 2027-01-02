@@ -255,7 +255,7 @@ Only b-dosql, and only its main object.
 | `entry-b.mjs`, `wrap.mjs` | As in Experiment 1. Each mark also names the object and the build. Each alarm of the object writes one log line before its work |
 | `gaps.mjs plan` | Prints the pages and the time of a run. With 2 sites in each arm, a result takes about 48 minutes |
 | `gaps.mjs run` | Takes the samples of both arms in one slot. It works on sites that exist. It creates, changes and deletes none |
-| `gaps.py logs` | Exports the marked pages, the alarms and the starts of PHP from Cloudflare's log. It keeps no URL, header or other text |
+| `gaps.py logs` | Exports the marked pages, the alarms and the starts of PHP from Cloudflare's log. It also keeps how each invocation ended. It keeps no URL, header or other text |
 | `gaps.py judge` | Puts the alarms into the gaps and applies the rules above. It gives no decision when the log cannot be read |
 
 How the tools apply the rules, fixed before any result:
@@ -269,8 +269,8 @@ How the tools apply the rules, fixed before any result:
 - Every other answer that is not warm is "PHP lost", also a failed or retried page and a page that gave no answer. The judge says how each one was lost: PHP only, the isolate too, a retry, a failure, or no answer. No answer can also be a fault of the client's network. So if the decision would change with those gaps counted as warm, the judge gives none.
 - The control must hold in both arms. This is the stricter reading of the rule.
 - An alarm is inside a gap when its log line is between the start of the page before and the start of the page after, both in Cloudflare's log. So the client's clock does not matter, and an alarm during the first page counts as inside. Only alarms of the same object count.
-- An alarm started PHP when the log has the product's `boot` line under the request id of that alarm.
-- The judge gives no decision if under 90% of the gaps of one length and arm join to the log, if under 90% of the starts that pages report are in the log, or if the log shows an alarm in under 90% of the shipped arm's 120 s and 300 s gaps. A request sets that alarm at most 60 s ahead, so those gaps hold one unless the alarm or the log does not work.
+- An alarm started PHP when the log has the product's `boot` line under the request id of that alarm. The judge also counts the alarms that Cloudflare did not end as `ok`, by outcome, so a memory reset in an alarm is named. Memory resets on pages that are no sample are counted on their own.
+- The judge gives no decision if under 90% of the gaps of one length and arm join to the log, if under 90% of the starts that pages report are in the log (or a gap was lost and no page reports a start), or if the log shows an alarm in under 90% of the shipped arm's 120 s and 300 s gaps. A request sets that alarm at most 60 s ahead, so those gaps hold one unless the alarm or the log does not work.
 - An alarm in the pushed-out arm is possible, because the site can set one for other work. The judge names those gaps, and also counts the gaps without an alarm.
 - The one doubling is a second run on the same sites, with the same build and settings. The judge takes it only after a first run that asks for it, and decides on both together. It tells the sites apart by their object, so sites that were deleted and made again are refused.
 - The run stops, and is thrown away, after 5 failed requests in a row on one site, when the client's load average is 8 or more, at the end of the time slot, when an answer carries no proof, when another version, build or object answers, or when the settings changed.
