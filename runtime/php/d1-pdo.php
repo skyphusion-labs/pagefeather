@@ -179,7 +179,12 @@ class D1_PDO extends PDO {
 		return defined( 'JS_SQL_BATCH' ) && function_exists( 'post_message_to_js' );
 	}
 
-	/** The limits of one statement of a batch. Over them D1 refuses it, so the list is not sent. */
+	/** pagefeather#5264: true when the batch can turn foreign keys off (Bunny Database). D1 cannot, and has the limits below. */
+	public function batch_keys_off() {
+		return $this->takes_batch() && 'bunny' === JS_SQL_BATCH;
+	}
+
+	/** The limits of one statement of a D1 batch. Over them D1 refuses it, so the list is not sent. */
 	const BATCH_STATEMENT_BYTES = 100000;
 	const BATCH_PARAMS          = 100;
 
@@ -241,8 +246,9 @@ class D1_PDO extends PDO {
 	 * @param array  $list    Pairs of SQL and positional parameters.
 	 * @param bool   $rebuild The list rebuilds a table: no foreign key action may run.
 	 * @param string $table   The rebuilt table, for the foreign key check.
+	 * @param bool   $parent_off A Bunny batch turns foreign keys off: a key points to the table (pagefeather#5264).
 	 */
-	public function run_list( array $list, $rebuild, $table ) {
+	public function run_list( array $list, $rebuild, $table, $parent_off = false ) {
 		$this->catalog_undone = false;
 		$send = array();
 		$pdo  = $this;
@@ -267,7 +273,7 @@ class D1_PDO extends PDO {
 				}
 			}
 			// The rewrite above moves the long texts of a long statement into parameters. A CREATE takes none.
-			if ( $this->takes_batch() && ( strlen( $sql ) > self::BATCH_STATEMENT_BYTES || count( $params ) > self::BATCH_PARAMS || ( $params && preg_match( '/^\s*CREATE\b/i', $sql ) ) ) ) {
+			if ( $this->takes_batch() && ! $this->batch_keys_off() && ( strlen( $sql ) > self::BATCH_STATEMENT_BYTES || count( $params ) > self::BATCH_PARAMS || ( $params && preg_match( '/^\s*CREATE\b/i', $sql ) ) ) ) {
 				throw new PDOException( 'D1: pf: over the limits' );
 			}
 			$send[] = array(
@@ -288,7 +294,7 @@ class D1_PDO extends PDO {
 						// From inside an unfinished table change: a refusal must not undo what that change wrote.
 						'nested'  => self::inside_a_statement(),
 						'keysOff' => $this->keys_off,
-					)
+					) + ( $parent_off ? array( 'parentOff' => true ) : array() )
 				)
 			),
 			true

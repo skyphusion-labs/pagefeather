@@ -200,6 +200,7 @@ define( 'WP_SITEURL', '${origin}' );
 define( 'WP_DEBUG', false );
 define( 'DISALLOW_FILE_MODS', true );
 define( 'JS_REAL_TRANSACTIONS', true );
+${sql.takesBatch ? "define( 'JS_SQL_BATCH', 'bunny' );" : ''}
 ${publicAssets ? "define( 'CONCATENATE_SCRIPTS', false );" : ''}
 ${media ? "define( 'R2_UPLOADS', true );" : ''}
 ${media && images ? "define( 'PAGEFEATHER_BUNNY_IMAGES', true );" : ''}

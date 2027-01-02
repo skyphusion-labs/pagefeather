@@ -1,5 +1,5 @@
 <?php
-// Run by driver-rebuild-list.test.mjs (pagefeather#4863): php driver-rebuild-list.php <plugin dir> <list|plain|batch|native> <SQL as JSON>
+// Run by driver-rebuild-list.test.mjs (pagefeather#4863): php driver-rebuild-list.php <plugin dir> <list|plain|batch|bunny|native> <SQL as JSON>
 // The pinned driver on D1_PDO, or for 'native' on PDO SQLite, as deploy/import runs it. Each message goes to the parent as an "@call " line; the reply is one line on stdin.
 // The test fails on any message of PHP: they go to the parent with the replies.
 error_reporting( -1 );
@@ -78,8 +78,9 @@ if ( 'list' === $argv[2] ) {
 	define( 'JS_SQL_LIST', true );
 }
 // 'batch': a database that runs a list in one transaction and commits each other statement (pagefeather#5264).
-if ( 'batch' === $argv[2] ) {
-	define( 'JS_SQL_BATCH', true );
+// 'bunny': the same on Bunny Database, which can turn foreign keys off in a batch.
+if ( 'batch' === $argv[2] || 'bunny' === $argv[2] ) {
+	define( 'JS_SQL_BATCH', 'bunny' === $argv[2] ? 'bunny' : true );
 }
 // 'wpdb': each statement passes the query filter of php/real-transactions.php first, as through $wpdb.
 $filter = null;

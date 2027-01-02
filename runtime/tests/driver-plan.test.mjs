@@ -53,7 +53,7 @@ test('JS_SQL_BATCH is defined for a D1 binding only: not for Bunny, Deno, the ob
 // The D1 binding. o.onBatch(at, sql) runs before statement number `at` of a batch and may throw; o.before() before a batch.
 function openD1(file) {
 	const d = new DatabaseSync(file, { limits: { sqlLength: 100000 } });
-	const o = { d, onBatch: null, before: null, batches: [], alone: [] };
+	const o = { d, file, onBatch: null, before: null, batches: [], alone: [] };
 	const run = (sql, params) => {
 		if (/^\s*PRAGMA\s+foreign_keys\s*=/i.test(sql)) return { columns: [], rows: [], changes: 0, last: 0 }; // D1 does not take it
 		const st = d.prepare(sql);
@@ -91,7 +91,7 @@ function openD1(file) {
 
 // One PHP run. mode 'batch' or 'plain'. stopAt: PHP dies before message number stopAt reaches the database.
 // onMessage(number, text) runs before each message reaches the database, as another request would.
-async function run(o, statements, { mode = 'batch', stopAt = 0, onMessage = null } = {}) {
+async function run(o, statements, { mode = 'batch', stopAt = 0, onMessage = null, send = null } = {}) {
 	const state = { runEpoch: 0, dbState: createDbState(), undo: () => null, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: { DB: o.DB }, phpLock: { progress() {} }, mailState: {}, noteFailure(f) { noted.push(f); } };
 	const noted = [];
 	const php = spawn('php', [here('./driver-rebuild-list.php'), driver, mode, JSON.stringify(statements), ''], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PF_TEST_ERROR_INFO: '1' } });
@@ -110,7 +110,7 @@ async function run(o, statements, { mode = 'batch', stopAt = 0, onMessage = null
 		else if (line.startsWith('@call ')) {
 			if (ready && ++count === stopAt) { stopped = true; php.kill('SIGKILL'); break; }
 			if (ready && onMessage) await onMessage(count, line);
-			const reply = await routePhpMessage(state, line.slice(6), 0);
+			const reply = send ? await send(line.slice(6)) : await routePhpMessage(state, line.slice(6), 0);
 			php.stdin.write(reply.replace(/\n/g, ' ') + '\n');
 		} else {
 			err += line + '\n';
@@ -682,4 +682,188 @@ test('the same change on an empty table, beside an old copy that was left, is al
 		assert.equal(damaged.batches.length, 0, name);
 		damaged.close();
 	}
+});
+
+// A Hrana pipeline server on one node:sqlite connection, with the conditions of a batch. o.before() runs before a batch,
+// o.onStep(at, sql) before step `at` and may throw, and with o.lose the answer to a batch is lost after it ran.
+function openBunny(file) {
+	const d = new DatabaseSync(file);
+	const o = { d, batches: [], before: null, onStep: null, lose: false };
+	const argument = (a) => (a.type === 'null' ? null : a.type === 'integer' ? BigInt(a.value) : a.type === 'blob' ? Buffer.from(a.base64, 'base64') : a.value);
+	const cell = (v) => (v === null ? { type: 'null' } : typeof v === 'string' ? { type: 'text', value: v }
+		: v instanceof Uint8Array ? { type: 'blob', base64: Buffer.from(v).toString('base64') }
+			: Number.isInteger(v) ? { type: 'integer', value: String(v) } : { type: 'float', value: v });
+	const execute = ({ sql, args }) => {
+		const st = d.prepare(sql);
+		const cols = st.columns().map((c) => ({ name: c.name }));
+		const values = args.map(argument);
+		if (cols.length) { st.setReturnArrays(true); return { cols, rows: st.all(...values).map((r) => r.map(cell)), affected_row_count: 0, last_insert_rowid: null }; }
+		const r = st.run(...values);
+		return { cols, rows: [], affected_row_count: Number(r.changes), last_insert_rowid: String(r.lastInsertRowid) };
+	};
+	const batch = ({ steps }) => {
+		if (o.before) o.before(steps);
+		o.batches.push(steps);
+		const step_results = steps.map(() => null);
+		const step_errors = steps.map(() => null);
+		const holds = (c) => (c.type === 'ok' ? step_results[c.step] !== null : c.type === 'not' ? !holds(c.cond) : c.conds.every(holds));
+		steps.forEach((step, at) => {
+			if (step.condition && !holds(step.condition)) return;
+			try {
+				if (o.onStep) o.onStep(at, step.stmt.sql);
+				step_results[at] = execute(step.stmt);
+			} catch (e) {
+				step_errors[at] = { message: e.message };
+			}
+		});
+		return { step_results, step_errors };
+	};
+	o.client = () => connectBunnyHttpSql('https://x.lite.bunnydb.net/v2/pipeline', (_url, { body }) => {
+		const { requests } = JSON.parse(body);
+		let lost = false;
+		const results = requests.map((request) => {
+			let result;
+			try {
+				if (request.type === 'execute') result = execute(request.stmt);
+				else if (request.type === 'batch') { result = batch(request.batch); lost = o.lose; }
+				else { if (d.isTransaction) d.exec('ROLLBACK'); d.exec('PRAGMA foreign_keys = ON'); }
+			} catch (e) {
+				return { type: 'error', error: { message: e.message } };
+			}
+			return { type: 'ok', response: { type: request.type, result } };
+		});
+		if (lost) throw new Error('the answer is lost');
+		return Response.json({ baton: requests.at(-1).type === 'close' ? null : 'baton', results });
+	}, { token: 't' });
+	o.keys = () => d.prepare('PRAGMA foreign_keys').get().foreign_keys;
+	o.close = () => d.close();
+	return o;
+}
+
+// One PHP run on Bunny Database, through the real adapter. mode 'plain' is one statement at a time, as before.
+async function bunny(o, statements, mode = 'bunny') {
+	const sql = o.client();
+	const raw = [];
+	const r = await run({}, statements, { mode, send: (line) => sql.message(line, () => { raw.push(line); return '{}'; }) });
+	let ended = null;
+	await sql.endRequest().catch((e) => { ended = e; });
+	assert.deepEqual(raw, [], 'no message that the adapter does not take');
+	return { ...r, ended };
+}
+
+async function bunnySite(extra = []) {
+	const made = await site(extra);
+	made.close();
+	return openBunny(made.file);
+}
+
+const ADD_W = 'ALTER TABLE t ADD COLUMN w int DEFAULT 4';
+
+test('Bunny Database: an ALTER TABLE in one batch leaves the database and the answer of the statements one by one', { skip }, async () => {
+	for (const sql of ALTERS) {
+		const one = await bunnySite();
+		const plain = await bunny(one, [sql], 'plain');
+		const two = await bunnySite();
+		const old = dump(two);
+		const batch = await bunny(two, [sql]);
+		assert.deepEqual(batch.results, plain.results, sql);
+		assert.deepEqual(dump(two), batch.results[0].ok ? dump(one) : old, sql);
+		assert.equal(two.keys(), 1, sql);
+		one.close();
+		two.close();
+	}
+});
+
+test('Bunny Database: a batch that fails at any step leaves the database as it was', { skip }, async () => {
+	const first = await bunnySite();
+	await bunny(first, [ADD_W]);
+	const length = first.batches[0].length;
+	first.close();
+	// The last step is the ROLLBACK, which runs only after a failed step.
+	for (let fail = 0; fail < length - 1; fail++) {
+		const o = await bunnySite();
+		const old = dump(o);
+		o.onStep = (at) => { if (at === fail) throw new Error('made to fail'); };
+		const r = await bunny(o, [ADD_W]);
+		assert.equal(r.results[0].ok, false, `step ${fail}`);
+		assert.match(r.results[0].error, /made to fail/);
+		assert.deepEqual(dump(o), old, `step ${fail}`);
+		assert.equal(r.ended, null);
+		o.close();
+	}
+});
+
+test('Bunny Database: a row of another request stays, and a changed table gives error 1213', { skip }, async () => {
+	const o = await bunnySite();
+	o.before = () => o.d.exec("INSERT INTO t (v, n, e) VALUES ('late', 9, 'l')");
+	assert.equal((await bunny(o, [ADD_W])).results[0].ok, true);
+	assert.equal(o.d.prepare("SELECT count(*) AS n FROM t WHERE v = 'late'").get().n, 1);
+	let changed;
+	o.before = () => { o.d.exec('ALTER TABLE t ADD COLUMN other int'); changed = dump(o); };
+	const r = await bunny(o, ['ALTER TABLE t ADD COLUMN x int']);
+	assert.equal(r.results[0].info[1][1], 1213);
+	assert.deepEqual(dump(o), changed);
+	o.close();
+});
+
+test('Bunny Database: a table that a key points to is changed, and the rows that point to it stay', { skip }, async () => {
+	const actions = ['ON DELETE CASCADE', 'ON DELETE SET NULL', 'ON DELETE RESTRICT', ''];
+	const cases = actions.map((action) => [
+		`CREATE TABLE k (id int PRIMARY KEY, pid int, CONSTRAINT kp FOREIGN KEY (pid) REFERENCES p (id) ${action})`,
+		'INSERT INTO k VALUES (1, 1)',
+	].concat('ALTER TABLE p ADD COLUMN w int'));
+	cases.push([
+		'CREATE TABLE k (id int PRIMARY KEY, up int, CONSTRAINT ku FOREIGN KEY (up) REFERENCES k (id) ON DELETE CASCADE)',
+		'INSERT INTO k VALUES (1, NULL), (2, 1)',
+		'ALTER TABLE k ADD COLUMN w int',
+	]);
+	for (const [create, rows, alter] of cases) {
+		const o = await bunnySite([create, rows]);
+		const kept = () => JSON.stringify([o.d.prepare('SELECT * FROM c').all(), o.d.prepare('SELECT id, ' + (alter.includes(' k ') ? 'up' : 'pid') + ' FROM k').all()]);
+		const before = kept();
+		const r = await bunny(o, [alter]);
+		assert.equal(r.results[0].ok, true, create + ': ' + r.results[0].error);
+		assert.equal(kept(), before, create);
+		assert.equal(o.batches.length, 1, create);
+		assert.equal(o.batches[0][0].stmt.sql, 'PRAGMA foreign_keys = OFF', create);
+		assert.equal(o.keys(), 1, create);
+		const old = dump(o);
+		o.onStep = (at, sql) => { if (/^DROP TABLE `?"?k|^DROP TABLE `?"?p/.test(sql)) throw new Error('made to fail'); };
+		assert.equal((await bunny(o, [alter.replace(' w ', ' x ')])).results[0].ok, false, create);
+		assert.deepEqual(dump(o), old, create);
+		assert.equal(o.keys(), 1, create);
+		o.close();
+	}
+	// A table that no key points to keeps the keys on.
+	const o = await bunnySite();
+	await bunny(o, [ADD_W]);
+	assert.equal(o.batches[0][0].stmt.sql, 'BEGIN IMMEDIATE');
+	o.close();
+});
+
+test('Bunny Database: a new key of a table that a key points to is checked again in the batch', { skip }, async () => {
+	const o = await bunnySite([
+		'CREATE TABLE g (id int PRIMARY KEY)',
+		'CREATE TABLE h (id int PRIMARY KEY, gid int)',
+		'CREATE TABLE hk (id int PRIMARY KEY, hid int, CONSTRAINT hh FOREIGN KEY (hid) REFERENCES h (id))',
+	]);
+	let changed;
+	o.before = () => { o.d.exec('INSERT INTO h (id, gid) VALUES (2, 99)'); changed = dump(o); };
+	const r = await bunny(o, ['ALTER TABLE h ADD CONSTRAINT hg FOREIGN KEY (gid) REFERENCES g (id)']);
+	assert.equal(r.results[0].info[1][1], 1452, r.results[0].error);
+	assert.deepEqual(dump(o), changed);
+	assert.equal(o.keys(), 1);
+	o.close();
+});
+
+test('Bunny Database: a lost answer is error 2013, the batch is sent once, and the request fails', { skip }, async () => {
+	const o = await bunnySite();
+	o.lose = true;
+	const r = await bunny(o, [ADD_W, 'SELECT count(*) FROM t']);
+	assert.equal(r.results[0].info[1][1], 2013, r.results[0].error);
+	assert.equal(r.results[1].ok, false, 'no later statement');
+	assert.equal(o.batches.length, 1);
+	assert.match(String(r.ended), /the answer is lost/);
+	assert.ok(o.d.prepare('SELECT w FROM t').all().length, 'the change was done');
+	o.close();
 });
