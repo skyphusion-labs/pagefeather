@@ -39,7 +39,9 @@ after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 function openObject(each) {
 	const d = new DatabaseSync(':memory:', { limits: { sqlLength: 100000 } });
 	const commit = () => { if (d.isTransaction) d.exec('COMMIT'); };
+	const cut = { left: Infinity }; // the writes that still work
 	const exec = (sql, ...params) => {
+		if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql) && cut.left-- <= 0) throw new Error('network connection lost');
 		if (!each && !/^\s*(SELECT|PRAGMA)\b/i.test(sql) && !d.isTransaction) d.exec('BEGIN');
 		const st = d.prepare(sql);
 		const cols = st.columns().map((c) => c.name);
@@ -58,16 +60,16 @@ function openObject(each) {
 		},
 	};
 	resettable(storage, () => assert.fail('the object was reset'));
-	return { d, storage, db: { exec, databaseSize: 4096 } };
+	return { d, storage, cut, db: { exec, databaseSize: 4096 } };
 }
 
 // The statements in one PHP run on o. One answer for each statement: its rows, or the error text.
 // meanwhile: what another request does at '@do:other'.
-async function run(mode, o, statements, meanwhile = []) {
+async function run(mode, o, statements, meanwhile = [], log = null) {
 	const dbState = createDbState();
 	Object.assign(dbState, { sqlDb: o.db, sqlStorage: o.storage, undoLog: null });
 	const state = { runEpoch: 0, dbState, undo: () => null, fault: createFaultState(), stats: { calls: 0, ms: 0, log: [], rowsRead: 0, rowsWritten: 0, dbTables: {} }, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
-	const php = spawn('php', [here('./driver-rebuild-list.php'), driver, mode, JSON.stringify(statements), ''], { stdio: ['pipe', 'pipe', 'pipe'] });
+	const php = spawn('php', [here('./driver-rebuild-list.php'), driver, mode, JSON.stringify(statements), log ? 'log' : ''], { stdio: ['pipe', 'pipe', 'pipe'] });
 	let err = '';
 	php.stderr.on('data', (c) => { err += c; });
 	php.stdin.on('error', () => {});
@@ -77,6 +79,7 @@ async function run(mode, o, statements, meanwhile = []) {
 		if (line.startsWith('@result ')) results.push(JSON.parse(line.slice(8)));
 		else if (line.startsWith('@call ') && line.startsWith('@call {"test_do"')) { ok(await run(mode, o, meanwhile)); php.stdin.write('{}\n'); }
 		else if (line.startsWith('@call ')) php.stdin.write((await routePhpMessage(state, line.slice(6), 0)).replace(/\n/g, ' ') + '\n');
+		else if (log && line.startsWith('@sql ')) log.push(JSON.parse(line.slice(5)));
 		else if (line !== '@ready') err += line + '\n';
 	}
 	assert.equal(await closed, 0, err);
@@ -927,3 +930,555 @@ for (const mode of ['list', 'plain', 'native']) {
 		assert.deepEqual(tables.map((r) => r[0]), ['t', 'u']);
 	});
 }
+
+// pagefeather#5274 and pagefeather#5310. The record of each foreign key and the table itself stay equal.
+const POINTED = 'SELECT table_name, column_name, referenced_table_name, referenced_column_name FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL ORDER BY table_name, constraint_name, ordinal_position';
+const recorded = (rows) => rows.map(([t, c, p, r]) => `${t}.${c}>${p}.${r}`).sort().join(' ');
+const held = (o) => o.d.prepare("SELECT m.name t, f.\"from\" c, f.\"table\" p, f.\"to\" r FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type = 'table'").all().map((k) => `${k.t}.${k.c}>${k.p}.${k.r}`).sort().join(' ');
+const TWO_CHILDREN = [
+	'CREATE TABLE p (id int NOT NULL PRIMARY KEY, w int)', 'INSERT INTO p VALUES (1, 1), (2, 2)',
+	'CREATE TABLE t (a int PRIMARY KEY, x int, CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id))', 'INSERT INTO t VALUES (1, 1)',
+	'CREATE TABLE u (x int, CONSTRAINT g FOREIGN KEY (x) REFERENCES p (id))', 'INSERT INTO u VALUES (2)',
+];
+const SELF_UP = ['CREATE TABLE t (id int NOT NULL PRIMARY KEY, up int, CONSTRAINT s FOREIGN KEY (up) REFERENCES t (id))', 'INSERT INTO t VALUES (1, NULL), (2, 1)', 'CREATE TABLE u (a int)'];
+const COMPOSITE = [
+	'CREATE TABLE p (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a, b))', 'INSERT INTO p VALUES (1, 2)',
+	'CREATE TABLE t (x int, y int, CONSTRAINT f FOREIGN KEY (x, y) REFERENCES p (a, b))', 'INSERT INTO t VALUES (1, 2)', 'CREATE TABLE u (a int)',
+];
+const PARENT_CHILD = [
+	'CREATE TABLE p (id int NOT NULL PRIMARY KEY, v int, w int, KEY kv (v))', 'INSERT INTO p VALUES (1, 1, 1), (2, 2, 2)',
+	'CREATE TABLE c (a int PRIMARY KEY, x int, z int, KEY kx (x), CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id) ON DELETE CASCADE)',
+	'INSERT INTO c VALUES (1, 1, 1), (2, 2, 2)', 'CREATE TABLE t (a int)', 'CREATE TABLE u (a int)',
+];
+const failingParts = (key) => [
+	'ADD INDEX nk (nope)', 'ADD UNIQUE KEY nu (nope)', 'ADD INDEX (nope)', 'ADD FULLTEXT (nope)', 'ALTER COLUMN nope SET DEFAULT 1',
+	`ADD INDEX ${key} (a_none)`, 'DROP FOREIGN KEY nope', 'DROP CHECK nope',
+];
+// table, CHANGE, FOREIGN_KEY_CHECKS, the parts that fail
+const FAILING = [
+	['p', 'CHANGE id k int NOT NULL', 1, failingParts('kv')],
+	['p', 'CHANGE id k int NOT NULL', 0, ['ADD CONSTRAINT f FOREIGN KEY (v) REFERENCES p (k)']],
+	['c', 'CHANGE x q int', 1, failingParts('kx')],
+	['c', 'CHANGE x q int', 0, ['ADD CONSTRAINT f FOREIGN KEY (z) REFERENCES p (id)']],
+];
+const whole = (o) => o.d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((t) => t.name)
+	.concat('sqlite_master').map((t) => `${t} ${JSON.stringify(o.d.prepare(`SELECT * FROM "${t}"`).all())}`);
+// setup, statement, the keys afterwards, an INSERT that the key refuses
+const CHANGED = [
+	[TWO_CHILDREN, 'ALTER TABLE t CHANGE x q int', 't.q>p.id u.x>p.id', 'INSERT INTO t (a, q) VALUES (9, 99)'],
+	[TWO_CHILDREN, 'ALTER TABLE T CHANGE X X int', 't.X>p.id u.x>p.id', 'INSERT INTO t (a, X) VALUES (9, 99)'],
+	[TWO_CHILDREN, 'ALTER TABLE p CHANGE ID id2 int NOT NULL', 't.x>p.id2 u.x>p.id2', 'INSERT INTO u VALUES (99)'],
+	[TWO_CHILDREN, 'ALTER TABLE p CHANGE id old int NOT NULL, ADD COLUMN id int UNIQUE', 't.x>p.old u.x>p.old', 'INSERT INTO u VALUES (99)'],
+	[TWO_CHILDREN, 'ALTER TABLE t CHANGE x old int, ADD COLUMN x int', 't.old>p.id u.x>p.id', 'INSERT INTO t (a, old) VALUES (9, 99)'],
+	[SELF_UP, 'ALTER TABLE t CHANGE id k int NOT NULL, CHANGE up boss int', 't.boss>t.k', 'INSERT INTO t (k, boss) VALUES (3, 99)'],
+	[SELF_UP, 'ALTER TABLE t CHANGE id k int NOT NULL', 't.up>t.k', 'INSERT INTO t (k, up) VALUES (3, 99)'],
+	[COMPOSITE, 'ALTER TABLE p CHANGE b c int NOT NULL, CHANGE a b int NOT NULL', 't.x>p.b t.y>p.c', 'INSERT INTO t (x, y) VALUES (9, 9)'],
+	[COMPOSITE, 'ALTER TABLE t CHANGE y y2 int, CHANGE x x2 int', 't.x2>p.a t.y2>p.b', 'INSERT INTO t (x2, y2) VALUES (9, 9)'],
+];
+for (const mode of ['list', 'plain']) {
+	test(`#5274: CHANGE of a column of a foreign key renames it in the key (${mode})`, { skip, timeout: 300000 }, async () => {
+		for (const checks of [1, 0]) {
+			for (const [setup, statement, keys, orphan] of CHANGED) {
+				const o = await checked(mode, setup);
+				const table = /TABLE (\w+)/.exec(statement)[1].toLowerCase();
+				// The one chain of the list: refused where each statement commits by itself.
+				if (mode === 'plain' && statement.endsWith('CHANGE a b int NOT NULL')) {
+					assert.match(String((await run(mode, o, [statement]))[0]), /1235 .*use one CHANGE in each statement/);
+					continue;
+				}
+				const a = await run(mode, o, [`SET FOREIGN_KEY_CHECKS = ${checks}`, statement, POINTED, `ALTER TABLE ${table} ADD extra int`, 'SET FOREIGN_KEY_CHECKS = 1', POINTED]);
+				ok(a);
+				assert.equal(recorded(a[2]), keys, statement);
+				assert.equal(recorded(a[5]), keys, statement);
+				assert.equal(held(o).toLowerCase(), keys.toLowerCase(), statement);
+				// The list object of this test holds no key.
+				if (mode !== 'list') assert.match(String((await run(mode, o, [orphan]))[0]), /FOREIGN KEY|foreign key/, statement);
+			}
+		}
+	});
+
+	test(`#5274: a CHANGE in a statement that fails leaves the foreign keys as they were (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [table, change, orphanChecks, failing] of FAILING) {
+			// A key on the new name before its CHANGE fails too. After the CHANGE it works, so that order is not here.
+			const name = table === 'p' ? 'k' : 'q';
+			const early = orphanChecks ? [`ADD INDEX nk (${name})`, `ADD UNIQUE KEY nu (${name})`, `ADD INDEX (${name})`, `ADD FULLTEXT (${name})`] : [];
+			for (const part of [...failing, ...early]) {
+				for (const partFirst of early.includes(part) ? [true] : [true, false]) {
+					const statement = `ALTER TABLE ${table} ${partFirst ? `${part}, ${change}` : `${change}, ${part}`}`;
+					const o = await checked(mode, PARENT_CHILD);
+					const before = whole(o);
+					const keys = held(o);
+					const [, a] = await run(mode, o, [`SET FOREIGN_KEY_CHECKS = ${orphanChecks}`, statement]);
+					assert.ok(!Array.isArray(a), statement);
+					// A second key of one name writes a constraint row before it fails, also with no CHANGE.
+					if (partFirst && orphanChecks) assert.deepEqual(whole(o), before, statement);
+					assert.equal(held(o), keys, statement);
+					const [rows] = await run(mode, o, [POINTED]);
+					assert.equal(recorded(rows), 'c.x>p.id', statement);
+					// A part after the CHANGE can leave the record of the renamed column, as before. The child of the parent stays usable.
+					if (partFirst || table === 'p') {
+						ok(await run(mode, o, ['ALTER TABLE c ADD COLUMN e int', 'INSERT INTO c (a, x) VALUES (3, 2)', 'DELETE FROM p WHERE v = 2']));
+					}
+				}
+			}
+		}
+	});
+
+	test(`#5274: a parent column cannot take the name of a column that the statement drops (${mode})`, { skip }, async () => {
+		const o = await checked(mode, TWO_CHILDREN);
+		const before = dump(o);
+		const [a] = await run(mode, o, ['ALTER TABLE p DROP COLUMN w, CHANGE id w int NOT NULL']);
+		assert.match(String(a), /1235 .*to the name of a column that the statement drops/);
+		assert.deepEqual(dump(o), before);
+	});
+
+	test(`#5310: ADD and CHANGE answer MySQL's numbers before the first write (${mode})`, { skip, timeout: 300000 }, async () => {
+		const setup = [
+			'CREATE TABLE p (id int NOT NULL PRIMARY KEY, w int, n int, v int UNIQUE, KEY n (n))',
+			'CREATE TABLE t (x int, y int)', 'CREATE TABLE u (a int)',
+			'CREATE TABLE s (id int NOT NULL PRIMARY KEY, up int, v int UNIQUE)', 'CREATE TABLE c2 (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a, b))',
+		];
+		const o = await checked(mode, setup);
+		const before = dump(o);
+		const add = (from, to) => `ADD CONSTRAINT g FOREIGN KEY (${from}) REFERENCES ${to}`;
+		for (const checks of [1, 0]) {
+			for (const [statement, code] of [
+				[`ALTER TABLE t ${add('y', 'p (w)')}`, 6125],
+				[`ALTER TABLE t ${add('y', 'p (n)')}`, 6125],
+				[`ALTER TABLE t ${add('y', 'P (nope)')}`, 3734],
+				[`ALTER TABLE t ${add('y', 'p (id)')}, DROP COLUMN y`, 1072],
+				[`ALTER TABLE t CHANGE y z int, ${add('y', 'p (id)')}`, 1072],
+				[`ALTER TABLE t ${add('nope', 'p (id)')}`, 1072],
+				[`ALTER TABLE t ADD FOREIGN KEY (x, y) REFERENCES c2 (a, a)`, 6125],
+				[`ALTER TABLE t ADD FOREIGN KEY (x) REFERENCES c2 (a)`, 6125],
+				[`ALTER TABLE s DROP INDEX v, ${add('up', 's (v)')}`, 6125],
+				[`ALTER TABLE s DROP PRIMARY KEY, ${add('up', 's (id)')}`, 6125],
+				[`ALTER TABLE s CHANGE v v2 int, ${add('up', 's (v)')}`, 3734],
+				['ALTER TABLE t ADD COLUMN n int, CHANGE y n int', 1060],
+				['ALTER TABLE t CHANGE y n int, ADD COLUMN n int', 1060],
+				['ALTER TABLE t ADD COLUMN x int', 1060],
+				['ALTER TABLE t ADD COLUMN q int, ADD COLUMN Q int', 1060],
+				['ALTER TABLE t ADD (q int, x int)', 1060],
+				// MySQL does these. The record takes the actions in order.
+				['ALTER TABLE t ADD COLUMN x int, CHANGE x old int', 1235],
+				['ALTER TABLE s ADD COLUMN id int UNIQUE, CHANGE id old int NOT NULL', 1235],
+				// A DROP COLUMN after the ADD of its name, also with another ADD before it.
+				['ALTER TABLE t ADD COLUMN e int, ADD COLUMN y int, DROP COLUMN y', 1235],
+				['ALTER TABLE t ADD COLUMN Y int, DROP COLUMN y', 1235],
+			]) {
+				const a = await run(mode, o, [`SET FOREIGN_KEY_CHECKS = ${checks}`, statement]);
+				assert.match(String(a[1]), new RegExp(`\\b${code}\\b`), `${statement} ${checks}`);
+				assert.deepEqual(dump(o), before, statement);
+			}
+		}
+		// These work, as on MySQL.
+		ok(await run(mode, o, [
+			'ALTER TABLE t DROP COLUMN y, ADD COLUMN y int, ADD FOREIGN KEY (y) REFERENCES p (id)',
+			'SET FOREIGN_KEY_CHECKS = 0', 'ALTER TABLE t ADD FOREIGN KEY (x, y) REFERENCES c2 (b, a)', 'SET FOREIGN_KEY_CHECKS = 1',
+			'ALTER TABLE t ADD COLUMN k int, ADD FOREIGN KEY (k) REFERENCES p (v)',
+			'ALTER TABLE s ADD COLUMN m int UNIQUE, ADD FOREIGN KEY (up) REFERENCES s (m)',
+			'ALTER TABLE p DROP COLUMN w, ADD COLUMN w int',
+			// DROP CHECK takes no key, also when the CHECK has the name of one.
+			'CREATE TABLE c3 (x int, v int, UNIQUE KEY qty (v), CONSTRAINT qty CHECK (x > 0))',
+			'ALTER TABLE c3 DROP CHECK qty, ADD FOREIGN KEY (x) REFERENCES c3 (v)',
+			'CREATE TABLE c4 (id int NOT NULL PRIMARY KEY, up int, CONSTRAINT `primary` CHECK (up > 0))',
+			'ALTER TABLE c4 DROP CHECK `primary`, ADD FOREIGN KEY (up) REFERENCES c4 (id)',
+		]));
+	});
+}
+
+// pagefeather#5274: a stop after each write of a CHANGE that gives one column the name of another, and the way back.
+const SWAPPING = [
+	'CREATE TABLE p (id int NOT NULL PRIMARY KEY, w int)', 'INSERT INTO p VALUES (1, 10), (2, 20)',
+	'CREATE TABLE t (a int PRIMARY KEY, x int, CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id))', 'INSERT INTO t VALUES (1, 1), (2, 2)',
+	'CREATE TABLE u (a int)',
+];
+const FORWARD = 'ALTER TABLE p CHANGE w n int, CHANGE id w int NOT NULL';
+const BACK = ['ALTER TABLE p CHANGE w id int NOT NULL, CHANGE n w int', 'ALTER TABLE p CHANGE w id int NOT NULL', 'ALTER TABLE p CHANGE n w int'];
+const values = (o) => o.d.prepare('SELECT * FROM p').all().map((r) => Object.entries(r).map(([k, v]) => `${k}=${v}`).sort().join()).sort().join(' ');
+test('#5274: after a stop at any write, the way back does not move a value to another column (plain)', { skip, timeout: 900000 }, async () => {
+	let writes = 0;
+	const wrong = [];
+	for (let stopped = true; stopped; writes++) {
+		for (const back of [BACK, BACK.slice(1)]) {
+			const o = await checked('plain', SWAPPING);
+			o.cut.left = writes;
+			const [a] = await run('plain', o, [FORWARD]);
+			stopped = !Array.isArray(a);
+			o.cut.left = Infinity;
+			// Between DROP TABLE and RENAME of a rebuild there is no table p: an older limit of plain mode, not of this change.
+			if (!o.d.prepare("SELECT 1 FROM sqlite_master WHERE name = 'p'").get()) continue;
+			const answers = await run('plain', o, [...back, POINTED, "SELECT column_name FROM information_schema.columns WHERE table_name = 'p'"]);
+			const got = `${values(o)} / ${held(o)} / ${recorded(answers.at(-2))} / ${answers.at(-1).map(row).sort()}`;
+			if (got !== 'id=1,w=10 id=2,w=20 / t.x>p.id / t.x>p.id / id,w') wrong.push(`stop at write ${writes + 1}, ${back.length} statements: ${got} :: ${answers.slice(0, -2).map((x) => (Array.isArray(x) ? 'ok' : x.slice(0, 120))).join(' | ')}`);
+		}
+	}
+	assert.deepEqual(wrong, []);
+	assert.ok(writes > 5, String(writes));
+});
+
+// Native PDO keeps its database in the PHP process, and it has temporary tables.
+test('#5274, #5310 native: CHANGE keeps the keys, and a temporary table changes as before', { skip, timeout: 120000 }, async () => {
+	const statements = [...TWO_CHILDREN, 'ALTER TABLE t CHANGE x q int', POINTED, 'INSERT INTO t (a, q) VALUES (9, 99)',
+		'CREATE TEMPORARY TABLE tt (a int)', 'ALTER TABLE tt CHANGE a b int', 'ALTER TABLE tt ADD COLUMN b int', 'INSERT INTO tt (b) VALUES (1)', 'SELECT b FROM tt'];
+	const a = (await run('native', openObject(false), statements)).slice(TWO_CHILDREN.length);
+	ok([a[0], a[1], a[3], a[4], a[6]]);
+	assert.equal(recorded(a[1]), 't.q>p.id u.x>p.id');
+	assert.match(String(a[2]), /FOREIGN KEY|foreign key/);
+	assert.match(String(a[5]), /1060 Duplicate column name 'b'/);
+	assert.deepEqual(a[7].map(row), ['1']);
+});
+
+// pagefeather#5274: CHANGE of several columns of one composite key, each taking the name that the next one leaves.
+const KEYS3 = (cols) => [
+	'CREATE TABLE p (a int NOT NULL, b int NOT NULL, d int NOT NULL, PRIMARY KEY (a, b, d), UNIQUE KEY ab (a, b))', 'INSERT INTO p VALUES (1, 2, 3)',
+	`CREATE TABLE c (k int NOT NULL PRIMARY KEY, x int, y int, z int, ${cols})`, 'INSERT INTO c (k, x, y, z) VALUES (1, 1, 2, 3)',
+];
+const CHILD2 = KEYS3('w int, KEY kxy (x, y), CONSTRAINT f FOREIGN KEY (x, y) REFERENCES p (a, b)');
+const CHILD3 = KEYS3('CONSTRAINT f FOREIGN KEY (x, y, z) REFERENCES p (a, b, d)');
+const PARENT3 = [
+	'CREATE TABLE p (x int NOT NULL, y int NOT NULL, z int NOT NULL, PRIMARY KEY (x, y, z))', 'INSERT INTO p VALUES (1, 2, 3)',
+	'CREATE TABLE c (a int, b int, d int, CONSTRAINT f FOREIGN KEY (a, b, d) REFERENCES p (x, y, z))', 'INSERT INTO c VALUES (1, 2, 3)',
+];
+const SELF2 = ['CREATE TABLE p (a int NOT NULL, b int NOT NULL, x int, y int, PRIMARY KEY (a, b), CONSTRAINT s FOREIGN KEY (x, y) REFERENCES p (a, b))', 'INSERT INTO p VALUES (1, 2, 1, 2)'];
+// A chain in the order that works: the end first.
+const chain = (table, names, type = 'int') => `ALTER TABLE ${table} ${names.slice(1).map((to, i) => `CHANGE ${names[names.length - 2 - i]} ${names[names.length - 1 - i]} ${type}`).join(', ')}`;
+const CHAINS = [
+	[CHILD2, chain('c', ['x', 'y', 'r']), 'c.r>p.b c.y>p.a'],
+	[CHILD2, 'ALTER TABLE c CHANGE z q int, CHANGE y z int, CHANGE x y int', 'c.y>p.a c.z>p.b'],
+	[CHILD2, 'ALTER TABLE c DROP COLUMN z, CHANGE y z int, CHANGE x y int', 'c.y>p.a c.z>p.b'],
+	[CHILD3, chain('c', ['x', 'y', 'z', 'q']), 'c.q>p.d c.y>p.a c.z>p.b'],
+	[PARENT3, chain('p', ['y', 'z', 'q'], 'int NOT NULL'), 'c.a>p.x c.b>p.z c.d>p.q'],
+	[PARENT3, chain('p', ['x', 'y', 'z', 'q'], 'int NOT NULL'), 'c.a>p.y c.b>p.z c.d>p.q'],
+	[SELF2, chain('p', ['x', 'y', 'q']), 'p.q>p.b p.y>p.a'],
+	[SELF2, chain('p', ['a', 'b', 'q'], 'int NOT NULL'), 'p.x>p.b p.y>p.q'],
+];
+const keyRows = (rows) => rows.map(([t, n, c]) => `${t}.${n}.${c}`.toLowerCase()).sort().join(' ');
+const ALL_KEYS = 'SELECT table_name, constraint_name, column_name FROM information_schema.key_column_usage';
+test('#5274: a chain of CHANGE over the columns of one composite foreign key (list)', { skip, timeout: 600000 }, async () => {
+	for (const [setup, statement, keys] of CHAINS) {
+		const o = await checked('list', setup);
+		const a = await run('list', o, [statement, POINTED]);
+		ok(a);
+		assert.equal(recorded(a[1]), keys, statement);
+		assert.equal(held(o), keys, statement);
+		// In the other written order a name is not free, and nothing is written.
+		const table = /TABLE (\w+)/.exec(statement)[1];
+		const parts = statement.slice(`ALTER TABLE ${table} `.length).split(', ').reverse();
+		if (parts.some((p) => p.startsWith('DROP'))) continue;
+		const other = await checked('list', setup);
+		const before = whole(other);
+		const [refused] = await run('list', other, [`ALTER TABLE ${table} ${parts.join(', ')}`]);
+		assert.match(String(refused), /1235 .*a later part of the statement renames/, statement);
+		assert.deepEqual(whole(other), before, statement);
+	}
+});
+
+const Q = ['CREATE TABLE q (id int NOT NULL PRIMARY KEY)', 'INSERT INTO q VALUES (2), (4)'];
+const OF_Q = (cols) => [...Q, `CREATE TABLE c (k int NOT NULL PRIMARY KEY, x int, y int, z int, ${cols})`, 'INSERT INTO c (k, x, y, z) VALUES (10, 4, 2, 7), (20, 2, 4, 8)'];
+const ON = (col) => `CONSTRAINT g FOREIGN KEY (${col}) REFERENCES q (id) ON DELETE CASCADE`;
+const TAKEN = /1235 .*CHANGE of a column of a foreign key while another CHANGE takes its old name; use one CHANGE in each statement/;
+test('#5274: where each statement commits by itself, no CHANGE takes the old name of a foreign key column (plain)', { skip, timeout: 600000 }, async () => {
+	for (const [setup, statement] of [...CHAINS, [OF_Q(ON('y')), 'ALTER TABLE c CHANGE y r int, CHANGE x y int']]) {
+		const o = await checked('plain', setup);
+		const before = whole(o);
+		const [refused] = await run('plain', o, [statement]);
+		assert.match(String(refused), TAKEN, statement);
+		assert.deepEqual(whole(o), before, statement);
+	}
+	// One CHANGE in each statement does what the chain means.
+	const one = await checked('plain', OF_Q(ON('y')));
+	ok(await run('plain', one, ['ALTER TABLE c CHANGE y r int', 'ALTER TABLE c CHANGE x y int']));
+	assert.equal(held(one), 'c.r>q.id');
+	// A change of letter case only takes no name.
+	const o = await checked('plain', OF_Q(ON('y')));
+	ok(await run('plain', o, ['ALTER TABLE c CHANGE y Y int, CHANGE x w int']));
+	assert.equal(held(o), 'c.Y>q.id');
+	// The key is dropped by the statement: no record of it is renamed.
+	const dropped = await checked('plain', OF_Q(ON('y')));
+	ok(await run('plain', dropped, ['ALTER TABLE c DROP FOREIGN KEY g, CHANGE y r int, CHANGE x y int']));
+});
+
+for (const mode of ['list', 'plain']) {
+	test(`#5274: the row of a new key stays when the key of a dropped column had its name (${mode})`, { skip, timeout: 300000 }, async () => {
+		for (const [create, statement, keys] of [
+			['CREATE TABLE t (a int, y int, z int, UNIQUE KEY uz (z))', 'ALTER TABLE t DROP COLUMN z, CHANGE y z int, ADD UNIQUE KEY uz (z)', 't.uz.z'],
+			['CREATE TABLE t (a int NOT NULL, z int NOT NULL, PRIMARY KEY (a))', 'ALTER TABLE t DROP COLUMN a, CHANGE z a int NOT NULL, ADD PRIMARY KEY (a)', 't.primary.a'],
+			['CREATE TABLE t (v int, w int, UNIQUE KEY v (v))', 'ALTER TABLE t DROP COLUMN v, CHANGE w v int, ADD UNIQUE KEY (v)', 't.v.v'],
+			['CREATE TABLE t (x int, y int, z int, UNIQUE KEY u (y, z))', 'ALTER TABLE t DROP COLUMN z, CHANGE y z int', 't.u.z'],
+			['CREATE TABLE t (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a, b))', 'ALTER TABLE t DROP COLUMN b, CHANGE a b int NOT NULL', 't.primary.b'],
+			['CREATE TABLE t (x int, y int, z int, UNIQUE KEY u (x, y))', 'ALTER TABLE t CHANGE y r int, CHANGE x y int', 't.u.r t.u.y'],
+		]) {
+			const o = await checked(mode, [create]);
+			const a = await run(mode, o, [statement, ALL_KEYS, 'ALTER TABLE t ADD extra int', ALL_KEYS]);
+			ok(a);
+			assert.equal(keyRows(a[1]), keys, statement);
+			assert.equal(keyRows(a[3]), keys, statement);
+		}
+	});
+
+	test(`#5274: a key that was dropped and added again keeps its own column (${mode})`, { skip, timeout: 300000 }, async () => {
+		const o = await checked(mode, ['CREATE TABLE t (x int, y int, z int, UNIQUE KEY u (x))']);
+		const a = await run(mode, o, ['ALTER TABLE t DROP INDEX u', 'ALTER TABLE t ADD UNIQUE KEY u (y)', 'ALTER TABLE t CHANGE z q int', ALL_KEYS]);
+		ok(a);
+		assert.equal(keyRows(a[3]), 't.u.y');
+		// One column and then two, in one statement and over a key of two.
+		const two = await checked(mode, ['CREATE TABLE t (x int, y int, z int, UNIQUE KEY u (x, y))']);
+		const b = await run(mode, two, ['ALTER TABLE t DROP INDEX u', 'ALTER TABLE t ADD UNIQUE KEY u (y)', 'ALTER TABLE t CHANGE z q int', ALL_KEYS]);
+		ok(b);
+		assert.equal(keyRows(b[3]), 't.u.y');
+	});
+}
+
+test('#5274: CHANGE that keeps the name reads and writes no key row', { skip, timeout: 300000 }, async () => {
+	for (const mode of ['list', 'plain']) {
+		// The column is `a`: CHANGE A a writes its name as it is.
+		for (const [statement, renamed] of [['CHANGE a a bigint', false], ['CHANGE A a bigint', false], ['CHANGE a A bigint', true]]) {
+			const o = await checked(mode, ['CREATE TABLE t (a int NOT NULL, b int, PRIMARY KEY (a), UNIQUE KEY u (b))']);
+			const log = [];
+			ok(await run(mode, o, [`ALTER TABLE t ${statement}`], [], log));
+			assert.ok(log.length > 0);
+			const own = log.filter((sql) => /SELECT rowid, table_name, constraint_name|(DELETE FROM|UPDATE) \S*key_column_usage\S* (SET column_name = \(SELECT|WHERE table_schema = \? AND table_name = \? AND referenced_table_name IS NULL)/.test(sql));
+			assert.equal(own.length > 0, renamed, `${mode} ${statement}: ${own.join(' ; ')}`);
+		}
+	}
+});
+
+test('#5274: two indexes that swap their names keep their columns when CHANGE renames one (list)', { skip, timeout: 300000 }, async () => {
+	const o = await checked('list', ['CREATE TABLE t (x int, y int, UNIQUE KEY a (x), UNIQUE KEY b (y))']);
+	const a = await run('list', o, ['ALTER TABLE t RENAME INDEX a TO b, RENAME INDEX b TO a, CHANGE x q int', ALL_KEYS]);
+	ok(a);
+	assert.equal(keyRows(a[1]), 't.a.y t.b.q');
+});
+
+// pagefeather#5274: a stop after each write, and the repair of docs/guide/limits.md.
+const realCols = (o, table) => o.d.prepare(`SELECT name FROM pragma_table_info('${table}')`).all().map((c) => c.name).join();
+const indexed = (o, table) => o.d.prepare('SELECT i.name, group_concat(c.name) cols FROM pragma_index_list(?) i, pragma_index_info(i.name) c GROUP BY i.name ORDER BY i.name').all(table).map((i) => `${i.name}(${i.cols})`).join(' ');
+// The real tables with their keys, indexes and rows, and the record of the keys.
+const state = (o) => [
+	...['p', 'q', 'c'].filter((t) => realCols(o, t)).map((t) => `${t}[${realCols(o, t)}] ${o.d.prepare(`SELECT "table" t, "from" f, "to" g, on_delete d FROM pragma_foreign_key_list('${t}')`).all().map((r) => `${r.f}>${r.t}.${r.g}:${r.d}`).sort().join(' ')} ${indexed(o, t)} ${JSON.stringify(o.d.prepare(`SELECT * FROM ${t} ORDER BY 1`).all())}`),
+	o.d.prepare('SELECT * FROM _wp_sqlite_mysql_information_schema_key_column_usage').all().filter((r) => !r.TABLE_NAME.startsWith('_wp_sqlite_tmp_'))
+		.map((r) => `${r.TABLE_NAME}.${r.CONSTRAINT_NAME}.${r.ORDINAL_POSITION}.${r.COLUMN_NAME}>${r.REFERENCED_TABLE_NAME}.${r.REFERENCED_COLUMN_NAME}`).sort().join(' '),
+];
+const PQ = [...Q, 'CREATE TABLE p (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a, b))', 'INSERT INTO p VALUES (4, 2), (2, 4)'];
+const TWO_KEYS = [...PQ, `CREATE TABLE c (k int NOT NULL PRIMARY KEY, x int, y int, z int, KEY xy (x, y), CONSTRAINT f FOREIGN KEY (x, y) REFERENCES p (a, b), ${ON('y')})`, 'INSERT INTO c (k, x, y, z) VALUES (10, 4, 2, 7), (20, 2, 4, 8)'];
+const POINTED_AT = [
+	'CREATE TABLE p (a int NOT NULL, b int NOT NULL, PRIMARY KEY (a, b))', 'INSERT INTO p VALUES (1, 2)',
+	'CREATE TABLE c (x int, y int, CONSTRAINT f FOREIGN KEY (x, y) REFERENCES p (a, b))', 'INSERT INTO c VALUES (1, 2)',
+];
+// [ setup, table, the change, the reverse CHANGE, the change again when its DROP COLUMN is done ]
+const REPAIRED = [
+	[OF_Q(ON('y')), 'c', 'CHANGE y r int', 'CHANGE r y int'],
+	[OF_Q(ON('y')), 'c', 'CHANGE y r int, CHANGE x s int', 'CHANGE s x int, CHANGE r y int'],
+	[TWO_KEYS, 'c', 'CHANGE y r int', 'CHANGE r y int'],
+	[OF_Q(ON('y')), 'c', 'DROP COLUMN z, CHANGE y z int', 'CHANGE z y int', 'CHANGE y z int'],
+	[OF_Q('UNIQUE KEY u (y, z)'), 'c', 'DROP COLUMN z, CHANGE y z int', 'CHANGE z y int', 'CHANGE y z int'],
+	[OF_Q(`UNIQUE KEY u (y), ${ON('y')}`), 'c', 'CHANGE y r int', 'CHANGE r y int'],
+	[OF_Q('UNIQUE KEY u (y)'), 'c', 'CHANGE y r int, CHANGE x y int', 'CHANGE y x int, CHANGE r y int'],
+	[[...Q, 'INSERT INTO q VALUES (7), (8)', ...OF_Q(`UNIQUE KEY u (x, y), ${ON('z')}`).slice(Q.length)], 'c', 'CHANGE y r int, CHANGE x y int', 'CHANGE y x int, CHANGE r y int'],
+	[OF_Q(`UNIQUE KEY u (x, y), ${ON('x')}`), 'c', 'CHANGE y r int, CHANGE x y int', 'CHANGE y x int, CHANGE r y int'],
+	[POINTED_AT, 'p', 'CHANGE a m int NOT NULL, CHANGE b n int NOT NULL', 'CHANGE n b int NOT NULL, CHANGE m a int NOT NULL'],
+];
+test('#5274: after a stop at any write once the table has the new names, the documented repair gives the same result (plain)', { skip, timeout: 900000 }, async () => {
+	const wrong = [];
+	for (const [setup, table, change, back, again = change] of REPAIRED) {
+		const alter = (part) => `ALTER TABLE ${table} ${part}`;
+		const full = await checked('plain', setup);
+		const old = realCols(full, table);
+		ok(await run('plain', full, [alter(change)]));
+		const want = state(full);
+		let stops = 0;
+		let stopped = true;
+		for (let writes = 0; stopped; writes++) {
+			const o = await checked('plain', setup);
+			o.cut.left = writes;
+			await run('plain', o, [alter(change)]);
+			stopped = o.cut.left < 0;
+			o.cut.left = Infinity;
+			// No table: the stop of every rebuild here, see "A copy table that a stopped table change left".
+			if (!stopped || !realCols(o, table) || realCols(o, table) === old) continue;
+			stops++;
+			let [a] = await run('plain', o, [alter(back)]);
+			if (/1235 .*use one CHANGE in each statement/.test(String(a))) {
+				for (const one of back.split(', ')) [a] = await run('plain', o, [alter(one)]);
+			}
+			const [b] = await run('plain', o, [alter(again)]);
+			const got = state(o);
+			if (!Array.isArray(a) || !Array.isArray(b) || got.join('\n') !== want.join('\n')) wrong.push(`${change}, write ${writes + 1}: ${String(a).slice(0, 150)} / ${String(b).slice(0, 150)}\n${got.join('\n')}`);
+		}
+		assert.ok(stops > 0, change);
+	}
+	assert.deepEqual(wrong, []);
+});
+
+// The limits.md sentences about DROP COLUMN z, CHANGE y z.
+const DZ = (key) => [...Q, `CREATE TABLE c (k int NOT NULL PRIMARY KEY, x int, y int, z int, ${key})`, 'INSERT INTO c (k, x, y, z) VALUES (10, 4, 2, 7), (20, 2, 4, 8)'];
+const cValues = (o, table = 'c') => JSON.stringify(o.d.prepare(`SELECT * FROM "${table}" ORDER BY k`).all().map((r) => Object.values(r)));
+// Each stop of `statement` after `before`: the object as the stop left it.
+async function* stopsOf(setup, before, statement) {
+	for (let writes = 0; ; writes++) {
+		const o = await checked('plain', setup);
+		if (before.length) ok(await run('plain', o, before));
+		o.cut.left = writes;
+		await run('plain', o, [statement]);
+		const stopped = o.cut.left < 0;
+		o.cut.left = Infinity;
+		if (!stopped) return;
+		yield [writes + 1, o];
+	}
+}
+
+test('#5274: #5349, a stop in DROP COLUMN z, CHANGE y z in one statement can lose the values of y (plain)', { skip, timeout: 600000 }, async () => {
+	let lost = 0;
+	for await (const [, o] of stopsOf(DZ('UNIQUE KEY u (y, z)'), [], 'ALTER TABLE c DROP COLUMN z, CHANGE y z int')) {
+		if (!realCols(o, 'c')) continue;
+		await run('plain', o, ['ALTER TABLE c CHANGE z y int']);
+		await run('plain', o, ['ALTER TABLE c CHANGE y z int']);
+		// The values of y are 2 and 4, those of the dropped z are 7 and 8.
+		if (realCols(o, 'c') === 'k,x,z' && o.d.prepare('SELECT z FROM c ORDER BY k').all().map((r) => r.z).join() === '7,8') lost++;
+	}
+	assert.ok(lost > 0);
+});
+
+const answer = async (o, sql) => (await run('plain', o, [sql]))[0];
+
+// An earlier CHANGE of the statement takes the old name out of the list of columns: the table is still healthy.
+const orders = (list) => (list.length < 2 ? [list] : list.flatMap((x, i) => orders([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest])));
+for (const mode of ['list', 'plain']) {
+	test(`#5274: CHANGE of a referenced column to the name of a dropped one is refused next to an earlier rename, in each order (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [setup, parts] of [
+			[['CREATE TABLE p (a int NOT NULL PRIMARY KEY, b int, w int, v int, UNIQUE KEY ub (b))', 'CREATE TABLE c (k int NOT NULL PRIMARY KEY, x int, KEY kx (x), CONSTRAINT f FOREIGN KEY (x) REFERENCES p (a))'],
+				['DROP COLUMN w', 'CHANGE a r int NOT NULL', 'CHANGE v w int', 'CHANGE b a int']],
+			[['CREATE TABLE p (a int NOT NULL, b int NOT NULL, w int, v int, PRIMARY KEY (a, b), KEY kb (b))', 'CREATE TABLE c (k int NOT NULL PRIMARY KEY, x int, y int, KEY kx (x, y), CONSTRAINT f FOREIGN KEY (x, y) REFERENCES p (a, b))'],
+				['DROP COLUMN w', 'CHANGE a r int NOT NULL', 'CHANGE v w int']],
+		]) {
+			const o = await checked(mode, setup);
+			const before = whole(o);
+			for (const order of orders(parts)) {
+				const statement = `ALTER TABLE p ${order.join(', ')}`;
+				o.cut.left = 0;
+				const [a] = await run(mode, o, [statement]);
+				assert.match(String(a), /1235 /, statement);
+				assert.equal(o.cut.left, 0, statement);
+				o.cut.left = Infinity;
+				assert.deepEqual(whole(o), before, statement);
+			}
+		}
+	});
+}
+test('#5274: after a stop in RENAME INDEX, CHANGE of another column leaves the rows of the key (plain)', { skip, timeout: 600000 }, async () => {
+	const setup = ['CREATE TABLE t (k int NOT NULL PRIMARY KEY, y int, z int, n int, UNIQUE KEY u (y, z))', 'INSERT INTO t (k, y, z, n) VALUES (1, 2, 3, 4)'];
+	const rows = (o) => JSON.stringify(o.d.prepare("SELECT constraint_name, ordinal_position, column_name FROM _wp_sqlite_mysql_information_schema_key_column_usage WHERE table_name = 't' ORDER BY 1, 2").all());
+	let stops = true;
+	let tried = 0;
+	for (let writes = 0; stops; writes++) {
+		const after = async (change) => {
+			const o = await checked('plain', setup);
+			o.cut.left = writes;
+			await run('plain', o, ['ALTER TABLE t RENAME INDEX u TO r1']);
+			stops = o.cut.left < 0;
+			o.cut.left = Infinity;
+			if (change) ok([await answer(o, 'ALTER TABLE t CHANGE n m int')]);
+			const stoppedRows = rows(o);
+			const name = o.d.prepare("SELECT DISTINCT index_name n FROM _wp_sqlite_mysql_information_schema_statistics WHERE table_name = 't' AND index_name <> 'PRIMARY'").all();
+			if (name.length === 1 && name[0].n !== 'u') {
+				tried++;
+				await answer(o, `ALTER TABLE t RENAME INDEX ${name[0].n} TO u`);
+			}
+			return [stoppedRows, rows(o)];
+		};
+		assert.deepEqual(await after(true), await after(false), `write ${writes}`);
+	}
+	assert.ok(tried > 0);
+});
+
+// The two statements of docs/guide/limits.md in place of DROP COLUMN z, CHANGE y z.
+const TWO_STEPS = ['ALTER TABLE c DROP COLUMN z', 'ALTER TABLE c CHANGE y z int'];
+// D1 leaves PRAGMA foreign_keys = OFF without effect.
+function openFor(database) {
+	const o = openObject(true);
+	const { exec } = o.db;
+	if (database === 'd1') o.db.exec = (sql, ...params) => exec(/^\s*PRAGMA\s+foreign_keys\s*=\s*OFF/i.test(sql) ? 'SELECT 1 WHERE 0' : sql, ...params);
+	return o;
+}
+// SHOW INDEX as { name: [columns] }.
+async function shown(o) {
+	const out = {};
+	for (const row of await answer(o, 'SHOW INDEX FROM c')) {
+		const [, , name, , column] = Object.values(row);
+		(out[name] ??= []).push(column);
+	}
+	return out;
+}
+// The primary key with z takes the place of the one of k.
+const dzSetup = (key) => (key.startsWith('PRIMARY') ? DZ(key).map((s) => s.replace('k int NOT NULL PRIMARY KEY, x', 'k int NOT NULL, x')) : DZ(key));
+const DZ_KEYS = ['KEY own (x)', 'UNIQUE KEY u (y)', 'UNIQUE KEY u (z)', 'UNIQUE KEY u (x, z)', 'UNIQUE KEY u (y, z)', 'PRIMARY KEY (k, z)',
+	'CONSTRAINT g FOREIGN KEY (y) REFERENCES q (id)', 'UNIQUE KEY u (y, z), CONSTRAINT g FOREIGN KEY (y) REFERENCES q (id)'];
+for (const database of ['bunny', 'd1']) {
+	test(`#5274: DROP COLUMN z, then CHANGE y z: the result with no stop, and no stop answers ok (${database})`, { skip, timeout: 900000 }, async () => {
+		for (const key of DZ_KEYS) {
+			const start = async (before) => {
+				const o = openFor(database);
+				ok(await run('plain', o, [...dzSetup(key), ...before]));
+				return o;
+			};
+			const full = await start([]);
+			// MySQL takes z out of each index, and CHANGE then gives y the name.
+			const want = Object.fromEntries(Object.entries(await shown(full))
+				.map(([name, columns]) => [name, columns.filter((c) => c !== 'z').map((c) => (c === 'y' ? 'z' : c))])
+				.filter(([, columns]) => columns.length));
+			ok([await answer(full, TWO_STEPS[0])]);
+			assert.equal(realCols(full, 'c'), 'k,x,y', key);
+			ok([await answer(full, TWO_STEPS[1])]);
+			assert.equal(realCols(full, 'c'), 'k,x,z', key);
+			assert.equal(cValues(full), '[[10,4,2],[20,2,4]]', key);
+			assert.deepEqual(await shown(full), want, key);
+			for (const at of [0, 1]) {
+				let stops = true;
+				for (let writes = 0; stops; writes++) {
+					const o = await start(TWO_STEPS.slice(0, at));
+					o.cut.left = writes;
+					const a = await answer(o, TWO_STEPS[at]);
+					stops = o.cut.left < 0;
+					assert.equal(Array.isArray(a), !stops, `${key}, statement ${at + 1}, write ${writes}: ${a}`);
+				}
+			}
+		}
+	});
+}
+const INDEXED = OF_Q(`KEY i (y), ${ON('y')}`);
+test('#5274: what a stop leaves, and that a column with the old name stops the repair (plain)', { skip, timeout: 600000 }, async () => {
+	const full = await checked('plain', INDEXED);
+	ok(await run('plain', full, ['ALTER TABLE c CHANGE y r int']));
+	const seen = { unknown: false, index: false, blocked: false };
+	let stopped = true;
+	for (let writes = 0; stopped; writes++) {
+		const stop = async () => {
+			const o = await checked('plain', INDEXED);
+			o.cut.left = writes;
+			await run('plain', o, ['ALTER TABLE c CHANGE y r int']);
+			stopped = o.cut.left < 0;
+			o.cut.left = Infinity;
+			return o;
+		};
+		const o = await stop();
+		if (!stopped || realCols(o, 'c') !== 'k,x,r,z') continue;
+		seen.index ||= indexed(o, 'c') !== indexed(full, 'c');
+		const [later] = await run('plain', o, ['ALTER TABLE c ADD COLUMN e int']);
+		seen.unknown ||= /unknown column "y" in foreign key definition/.test(String(later));
+		const added = await stop();
+		const [add, back] = await run('plain', added, ['ALTER TABLE c ADD COLUMN y int', 'ALTER TABLE c CHANGE r y int']);
+		seen.blocked ||= Array.isArray(add) && /1060 Duplicate column name 'y'/.test(String(back));
+	}
+	assert.deepEqual(seen, { unknown: true, index: true, blocked: true });
+});
+
+// Native PDO keeps its database in the PHP process: the setup and the chain are one run.
+test('#5274 native: a chain of CHANGE over the columns of one composite foreign key', { skip, timeout: 300000 }, async () => {
+	// Native refuses a change of a table that a foreign key points to.
+	for (const [setup, statement, keys] of CHAINS.filter(([setup]) => setup === CHILD2 || setup === CHILD3)) {
+		const a = (await run('native', openObject(false), [...setup, statement, POINTED])).slice(setup.length);
+		ok(a);
+		assert.equal(recorded(a[1]), keys, statement);
+	}
+});
