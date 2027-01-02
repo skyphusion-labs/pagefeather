@@ -78,6 +78,38 @@ class TransferTest(unittest.TestCase):
             transfer.materialize(exported, self.root / "partial.sqlite", "ndjson")
         self.assertFalse((self.root / "partial.sqlite").exists())
 
+    def test_reader_journal_and_site_watchers_are_not_portable_data(self):
+        with closing(sqlite3.connect(self.source)) as con:
+            con.executescript("""
+                CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER);
+                INSERT INTO _wp_replica_dirty VALUES (0, 0, NULL);
+                CREATE TRIGGER _wp_replica_watch_0_INSERT AFTER INSERT ON wp_posts
+                BEGIN UPDATE _wp_replica_dirty SET dirty = 1 WHERE slot = 0; END;
+            """)
+            names = {row[1] for row in transfer.inventory(con)}
+            self.assertNotIn("_wp_replica_dirty", names)
+            self.assertNotIn("_wp_replica_watch_0_INSERT", names)
+            self.assertIn("wp_posts", names)
+        export = self.root / "reader.jsonl"
+        subprocess.run([sys.executable, "-I", SCRIPT.parent / "dbmove-file.py", "from-sqlite",
+                        self.source, export], check=True, capture_output=True)
+        self.assertNotIn("_wp_replica_", export.read_text())
+        destination = self.root / "portable.sqlite"
+        transfer.materialize(export, destination, "ndjson")
+        with closing(sqlite3.connect(destination)) as con:
+            self.assertEqual(con.execute("SELECT name FROM sqlite_schema WHERE name LIKE '_wp_replica_%'").fetchall(), [])
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM wp_posts").fetchone(), (1,))
+        older = self.root / "older-reader.sql"
+        older.write_text(FIXTURE + """
+            CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER);
+            CREATE TRIGGER _wp_replica_watch_0_INSERT AFTER INSERT ON wp_posts
+            BEGIN UPDATE _wp_replica_dirty SET dirty = 1 WHERE slot = 0; END;
+        """)
+        portable = self.root / "older-portable.sqlite"
+        transfer.materialize(older, portable, "sql")
+        with closing(sqlite3.connect(portable)) as con:
+            self.assertEqual(con.execute("SELECT name FROM sqlite_schema WHERE name LIKE '_wp_replica_%'").fetchall(), [])
+
     def test_an_older_export_with_a_large_integer_warns_and_loads(self):
         # pagefeather#5084.
         for value, warned in ((9007199254740992, True), (9007199254740991, False)):

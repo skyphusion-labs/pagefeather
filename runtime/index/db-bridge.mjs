@@ -1,3 +1,4 @@
+import { discardReplicaJournal } from '../replica.mjs';
 // The database bridge of the engine (#1999, step of #1320; map: docs/engineering/engine-map.md, "Database bridge").
 // MOVED from runtime/index.js, bodies unchanged except where module state became a parameter:
 //   dbState  the state object, created once in index.js: { sqlDb, shapeTables, sqlStorage, undoLog, undoFailOn }. The old module lets are
@@ -16,7 +17,7 @@ import { acknowledgedLine } from '../write-loss.mjs';
 import { isFaultTarget, exhaustMemory, UNDO_FAIL_MESSAGE, END_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { objectCacheDrop, ocReqForget } from './object-cache.mjs';
 import { ocGroupOf, dbTableOf, sqlParams, sqlRow, sqlChanges, quoteId } from './pure.mjs';
-import { DUMP_SKIPPED_TABLES, PLATFORM_TABLES, isDumpSkipped, isEngineTable, isPlatformTable } from '../../deploy/provision/engine-tables.mjs';
+import { DUMP_SKIPPED_TABLES, PLATFORM_TABLES, isDumpSkipped, isEngineTable, isPlatformTable, isReplicaWatch } from '../../deploy/provision/engine-tables.mjs';
 import { IMPORT_OPEN_TABLE } from '../import-hold.mjs';
 import { FOREIGN_KEYS_RESET_TEXT } from '../object-error.mjs';
 
@@ -249,11 +250,11 @@ export async function dbping(env, url, sql) {
 // The driver often inlines values. Only tokenize statements containing a
 // candidate name. SQLite also accepts single quotes in table-name slots.
 export function namesRecoveryTable(sql) {
-	if (!/_wp_(?:undo|frame|plugin_hold)/i.test(sql)) return false;
+	if (!/_wp_(?:undo|frame|plugin_hold|replica_dirty|replica_watch_)/i.test(sql)) return false;
 	// The pinned driver's version upgrade reconstructs its information
 	// schema from exactly these read-only catalog requests.
 	if (/^PRAGMA (?:table_xinfo|index_list|index_info)\(`[a-z0-9_]+`\)$/i.test(sql)) return false;
-	const reserved = /^_wp_(?:undo|frame|plugin_hold$)/i;
+	const reserved = /^_wp_(?:undo|frame|plugin_hold$|replica_dirty$|replica_watch_)/i;
 	const from = [];
 	let depth = 0, previous = '';
 	for (let i = 0; i < sql.length;) {
@@ -463,7 +464,7 @@ function writeOf(sql) {
 	return { table: table.toLowerCase(), insert };
 }
 // A trigger of the site can write anywhere. Those of the undo log write only its own table.
-const siteTrigger = (db, table) => [...db.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND lower(tbl_name) = ? AND name NOT LIKE '\\_wp\\_undo\\_%' ESCAPE '\\' LIMIT 1", table).raw()].length > 0;
+const siteTrigger = (db, table) => [...db.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND lower(tbl_name) = ? AND name NOT LIKE '\\_wp\\_undo\\_%' ESCAPE '\\' AND name NOT LIKE '\\_wp\\_replica\\_watch\\_%' ESCAPE '\\' LIMIT 1", table).raw()].length > 0;
 // The table has a foreign key, or one points to it.
 function inForeignKey(db, table) {
 	for (const [child] of [...db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%REFERENCES%'").raw()]) {
@@ -811,7 +812,8 @@ export async function dumpTo(writer, env, from, dbState, progress = () => true, 
 		const master = await q(`SELECT type, name, sql, tbl_name ${schema}`);
 		await checkSchemaText(q, schema, master.rows);
 		// #4984, #5152: the request-frame tables and the table of `wrangler dev` (and anything on one) are not data either.
-		const kept = master.rows.filter((r) => !isDumpSkipped(r[3]) && !isPlatformTable(r[3]));
+		const kept = master.rows.filter((r) => !isDumpSkipped(r[3]) && !isPlatformTable(r[3])
+			&& !(r[0] === 'trigger' && isReplicaWatch(r[1])));
 		const tables = kept.filter((r) => r[0] === 'table');
 		for (const [, , sql] of tables) await line({ sql });
 		// #5135: a foreign key can point at a UNIQUE index that is not the primary key. SQLite needs that index
@@ -895,14 +897,19 @@ export function tableCounts(db, names = [...db.exec("SELECT name FROM sqlite_mas
 const SKIPPED_NAME = `(?:${DUMP_SKIPPED_TABLES.join('|')})`;
 const SKIPPED_CREATE = new RegExp(`^CREATE TABLE "?${SKIPPED_NAME}"? \\((?:[\\w ,]|\\([\\w ,]*\\))*\\)$`, 'i');
 const SKIPPED_INSERT = new RegExp(`^INSERT INTO "${SKIPPED_NAME}" \\("\\w+"(?:, "\\w+")*\\) VALUES \\(\\?(?:, \\?)*\\)$`, 'i');
+// The first reader research build exported its journal and watchers. Its fixed DDL is engine state, never site data.
+const LEGACY_REPLICA_CREATE = /^CREATE TABLE _wp_replica_dirty\(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER\)$/;
+const LEGACY_REPLICA_WATCH = /^CREATE TRIGGER _wp_replica_watch_[0-9]+_(INSERT|UPDATE|DELETE) AFTER \1 ON /;
 
-export function importInto(db, storage, text, replace, append) {
+export function importInto(db, storage, text, replace, append, replicaState) {
 	if (replace && append) throw new Error('replace=1 and append=1 together: replace is for the first part, append for the others');
 	let n = 0;
 	let end = null;
 	let engineDropped = false;
 	let rows = null;
 	storage.transactionSync(() => {
+		// A reader can install watchers between restore parts. Drop only our validated journal in this part's rollback boundary.
+		if (append && db.exec("SELECT 1 FROM sqlite_master WHERE name = '_wp_replica_dirty' COLLATE NOCASE OR (type = 'trigger' AND name GLOB '_wp_replica_watch_*') LIMIT 1").toArray().length) discardReplicaJournal(db);
 		let inserts = 0; // the INSERT lines of this part, the skipped ones too: the end line counts them
 		const existing = append ? [] : [...db.exec(USER_OBJECTS).raw()];
 		// #3807: only the engine's own objects (a visit made them) is an empty database for a first part.
@@ -925,6 +932,7 @@ export function importInto(db, storage, text, replace, append) {
 			const sql = String(o.sql);
 			if (SKIPPED_INSERT.test(sql)) { inserts++; continue; }
 			if (SKIPPED_CREATE.test(sql)) continue;
+			if (LEGACY_REPLICA_CREATE.test(sql) || LEGACY_REPLICA_WATCH.test(sql)) continue;
 			// The same token check as PHP's SQL (bound values are data).
 			if (namesRecoveryTable(sql)) throw new Error('the dump names a reserved table');
 			db.exec(o.sql, ...sqlParams(o.params)).toArray();
@@ -949,6 +957,11 @@ export function importInto(db, storage, text, replace, append) {
 			db.exec(`INSERT INTO ${mark} VALUES (?)`, loaded);
 		}
 	});
+	// A failed part leaves the old image. A committed part cannot be served by a reader until it is rebuilt.
+	if (replicaState) {
+		replicaState.image = null;
+		delete replicaState.oversizedAt;
+	}
 	return { ok: true, statements: n, end, ...(rows && { rows }), ...(engineDropped && { engineDropped }) };
 }
 

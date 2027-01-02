@@ -19,10 +19,13 @@ test('phpRunLine: iso, start, end, ms and the call id', () => {
 });
 test('index.js: withPhp logs one php-run line per run, ONLY when the flag is on, from the run start (after the grant) to its end', () => {
 	const src = engineSrc();
-	const w = src.slice(src.indexOf('function withPhp('), src.indexOf('function withPhp(') + 1400);
+	const start = src.indexOf('function withPhp(');
+	const end = src.indexOf('\nconst shedAsResponse', start);
+	assert.ok(start >= 0 && end > start, 'the complete withPhp function is present');
+	const w = src.slice(start, end);
 	assert.match(w, /const runTrace = phpRunTraceOn\(ENV\);\n\t\t\tconst runStart = runTrace \? Date\.now\(\) : 0;/, 'the start is read inside the granted run, only when on');
 	assert.match(w, /if \(runTrace\) console\.log\(JSON\.stringify\(phpRunLine\(ISOLATE_ID, runStart, Date\.now\(\), tag\)\)\);/, 'one line at the end, only when on');
-	assert.ok(w.indexOf('phpRunLine(') > w.indexOf('rt.retirer.runEnd()'), 'logged in the finally, after the run ends');
+	assert.match(w, /finally \{[\s\S]*rt\.retirer\.runEnd\(\);[\s\S]*if \(runTrace\) console\.log\(JSON\.stringify\(phpRunLine\(ISOLATE_ID, runStart, Date\.now\(\), tag\)\)\);/, 'logged in the run finally, after the run ends');
 });
 test('nothing in deploy/ renders PF_TRACE_PHP_RUNS: it is an operator --var on a throwaway only, so no live site gets it', () => {
 	const { spawnSync } = require_child();

@@ -2646,6 +2646,26 @@ const FK_PATHS = {
 	},
 };
 
+test('#3793 reader invalidation survives a foreign-key action rollback without dropping its watcher', () => {
+	const s = orphanSite(orphanSchema('ON DELETE CASCADE'), ORPHANS);
+	s.db.exec('CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER)');
+	s.db.exec('INSERT INTO _wp_replica_dirty VALUES (0, 0, NULL)');
+	s.db.exec('CREATE TRIGGER _wp_replica_watch_0_INSERT AFTER INSERT ON par BEGIN UPDATE _wp_replica_dirty SET dirty = 1 WHERE slot = 0; END');
+	const { u } = isolate();
+	u.arm(s.db, 'r-reader');
+	run(u, s.db, 'INSERT INTO par VALUES (9)');
+	assert.deepEqual([...s.db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '_wp_replica_dirty'").raw()], [],
+		'the undo log does not install triggers on its reader journal');
+	const watched = { ...s.db, exec(sql, ...params) {
+		assert.doesNotMatch(sql, /^DROP TRIGGER .*_wp_replica_watch_/i, 'action replay must leave the reader watcher installed');
+		return s.db.exec(sql, ...params);
+	} };
+	u.rollbackFrame(watched, s.storage);
+	assert.deepEqual([...s.db.exec('SELECT dirty FROM _wp_replica_dirty WHERE slot = 0').raw()], [[1]],
+		'a rollback still invalidates any reader that may have seen the intermediate write');
+	assert.equal(s.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = '_wp_replica_watch_0_INSERT'").one().n, 1);
+});
+
 for (const [action, write] of FK_CASES) {
 	test(`#5194 ${action}: no path of a rollback changes a row that the request did not touch`, async () => {
 		for (const [path, act] of Object.entries(FK_PATHS)) {

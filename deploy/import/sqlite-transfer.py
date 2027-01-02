@@ -14,6 +14,9 @@ import sys
 import tempfile
 from urllib import parse, request
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engine_tables  # noqa: E402  (#4984, #3793)
+
 WRANGLER = Path(__file__).resolve().parents[1] / "wr"
 D1_STATEMENT_BYTES = 100_000
 D1_COMPOUND_TERMS = 5
@@ -34,12 +37,18 @@ def inventory(connection):
     rows = connection.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid"
     )
-    return [row for row in rows if not any(internal(name) for name in row[1:3])]
+    return [row for row in rows if not internal_object(row)]
+
+
+def internal_object(row):
+    return ((row[0] == "trigger" and engine_tables.replica_watch(row[1]))
+            or any(internal(name) for name in row[1:3]))
 
 
 def internal(name):
+    name = name.lower()
     return (name.startswith(("sqlite_", "_cf_", "__miniflare_", "_pagefeather_", "_wp_undo"))
-            or name in ("_wp_frame", "_wp_frame_r2", "_wp_frame_mark", "_wp_plugin_hold"))
+            or engine_tables.skipped(name))
 
 
 def check(connection):
@@ -146,6 +155,9 @@ def materialize(source, destination, format):
                         raise ValueError("incomplete SQLite SQL export")
             con.set_authorizer(None)
             check(con)
+            for (name,) in con.execute("SELECT name FROM sqlite_schema WHERE type='trigger'").fetchall():
+                if engine_tables.replica_watch(name):
+                    con.execute("DROP TRIGGER " + quoted(name))
             for (name,) in con.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall():
                 if internal(name) and not name.startswith("sqlite_"):
                     con.execute("DROP TABLE " + quoted(name))
@@ -564,7 +576,7 @@ def export_bunny(destination, endpoint, credential):
                 "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid",
             ))[0]
             objects = [tuple(bunny_value(field) for field in row) for row in schema]
-            objects = [row for row in objects if not any(internal(name) for name in row[1:3])]
+            objects = [row for row in objects if not internal_object(row)]
             with closing(sqlite3.connect(temporary)) as con, con:
                 con.execute("PRAGMA trusted_schema=OFF")
                 con.set_authorizer(authorize)

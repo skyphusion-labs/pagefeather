@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { r2op, deleteFrameR2 } from '../index/r2-ops.mjs';
 import { createPhpLock, PHP_SHED, shedMsFor, progressWhileInFlight, OUTBOUND_PROGRESS_CAP_MS, keepRunAlive, CLAIM_EXPIRY_MS } from '../php-lock.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { observe } from '../replica.mjs';
 import { txnRecover } from '../index/db-bridge.mjs';
 import { sqlList, resettable, resetIfForeignKeysOff, createFaultState } from '../index/db-bridge.mjs';
 
@@ -453,8 +454,9 @@ test('#1060 index.js: progress on every bridge message, stallMs on the lock, she
 	const src = engineSrc();
 	assert.match(src, /async function routePhpMessage\(workerState, raw, epoch\) \{\n\tconst \{[^}]*\} = workerState;\n\tphpLock\.progress\(\);/);
 	assert.match(src, /createPhpLock\(\{ staleMs: LOCK_STALE_MS, stallMs: LOCK_STALL_MS, staleAction: 'wait',/);
-	assert.equal((src.match(/staleAction: 'shed'/g) || []).length, 2, 'the object run and the Worker run');
-	assert.match(src, /function withPhp\(fn, \{[^}]*staleAction = 'wait' \} = \{\}\)/, 'every other run waits');
+	assert.equal((src.match(/staleAction: 'shed'/g) || []).length, 3, 'the object run, Worker run and reader snapshot');
+	assert.match(src, /function withPhp\(fn, \{[^}]*staleAction = 'wait', gate = true \} = \{\}\)/, 'every other run waits');
+	assert.match(src, /scheduleSnapshot: async fn => \{\s*const result = await withPhp\(fn, \{ tag: replicaSnapshotTag, staleAction: 'shed' \}\);\s*return result === PHP_SHED \? \{ fallback: 'primary-busy' \} : result;/);
 });
 
 // #1101 (the lead): the lock logged only queued and granted, so a run that never finished was invisible in a load run. It
@@ -575,6 +577,32 @@ test('#1571 a stuck head: the shed waiter triggers onStuck; forceRelease frees t
 	await h.c.advance(100);
 	assert.equal(await after, 'after', 'and its late end did not wedge or double-free the queue');
 	assert.equal(h.lock.running, 0);
+});
+test('#3793 a reader snapshot waiting behind a stuck primary ends it and takes a fixed fallback', async () => {
+	const h = harness({ staleMs: 5000, stallMs: 2000, staleAction: 'wait' });
+	let resolveHead;
+	const head = h.run(() => new Promise((res) => { resolveHead = res; }));
+	await h.c.advance(0);
+	let stuckCalls = 0, scans = 0;
+	const object = { env: {} };
+	const schedule = async (fn) => {
+		const result = await h.run(fn, { staleAction: 'shed', onStuck: () => {
+			stuckCalls++;
+			h.lock.forceRelease({ why: 'reader-snapshot' });
+		} });
+		return result === PHP_SHED ? { fallback: 'primary-busy' } : result;
+	};
+	const reader = observe(object, null, schedule, () => { scans++; return {}; });
+	await h.c.advance(7000);
+	assert.deepEqual(await reader, { fallback: 'primary-busy' });
+	assert.equal(stuckCalls, 1);
+	assert.equal(scans, 0, 'a stale image is never captured');
+	const next = h.run(async () => 'primary');
+	await h.c.advance(0);
+	assert.equal(await next, 'primary', 'the primary lock is free again');
+	resolveHead('late');
+	await h.c.advance(0);
+	assert.equal(await head, 'late');
 });
 test('#1571 forceRelease: false with no head; configure changes the bounds; a head that is making progress is not stuck', async () => {
 	const h = harness({ staleMs: 60000, stallMs: 30000, staleAction: 'shed' });
@@ -845,6 +873,7 @@ function abandonHarness({ deleteFrameR2, deadline = (fn, ms) => setTimeout(fn, m
 		const holdEndedRunMail = () => { state.mailState.pendingEmails = []; }, endDbRun = () => {}, dbHandler = null;
 		const dbState = { sqlDb: {}, sqlStorage, undoLog: { rollbackFrame: (db, storage, opts) => (state.ended = opts?.ended, runEpoch === 1 ? { req: 'r1', r2: ${JSON.stringify(keys)}, undone: 1 } : null) } };
 		const ocReqForget = () => { state.oc.push('forgot'); }, oc = {}, mailState = state.mailState, cron = state.cron, rt = { bootPromise: null };
+		const isolatePhpGate = null; // readers off: no isolate lease exists in the main-path test harness
 		const dropRuntime = () => { state.drops++; }, ISOLATE_ID = 'i', console = { log };
 		${text}
 		return abandonRun;`);

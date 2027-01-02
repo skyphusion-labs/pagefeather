@@ -181,11 +181,13 @@ test('#5152: the Python list of the platform tables is the list of engine-tables
 	assert.deepEqual(/PLATFORM_TABLES = \(([^)]*)\)/.exec(src)?.[1].match(/__\w+/g), [...PLATFORM_TABLES]);
 });
 
-test('#4984: the Python lists of the tables a dump leaves out are the list of engine-tables.mjs', async () => {
-	for (const [file, find] of [['../../deploy/lib/engine_tables.py', /RUNTIME_TABLES = \(([^)]*)\)/], ['../../deploy/import/sqlite-transfer.py', /or name in \(([^)]*)\)/]]) {
-		const names = find.exec(await readFile(new URL(file, import.meta.url), 'utf8'))?.[1].match(/_wp_\w+/g);
-		assert.deepEqual(names, [...DUMP_SKIPPED_TABLES], file);
-	}
+test('#4984 / #3793: Python and JavaScript share the dump-skipped table order', async () => {
+	const tables = await readFile(new URL('../../deploy/lib/engine_tables.py', import.meta.url), 'utf8');
+	const names = /RUNTIME_TABLES = \(([^)]*)\)/.exec(tables)?.[1].match(/_wp_\w+/g);
+	assert.deepEqual(names, [...DUMP_SKIPPED_TABLES]);
+	const transfer = await readFile(new URL('../../deploy/import/sqlite-transfer.py', import.meta.url), 'utf8');
+	assert.match(transfer, /engine_tables\.skipped\(name\)/, 'transfer uses the shared Python list');
+	assert.ok(ENGINE_TABLES.includes('_wp_replica_dirty'), 'the reader journal alone is an empty target');
 });
 
 // #4863: the undo log tells a catalog write from a write to a site table by this prefix.

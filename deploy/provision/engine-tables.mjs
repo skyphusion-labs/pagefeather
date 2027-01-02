@@ -25,6 +25,8 @@ export const ENGINE_TABLES = Object.freeze([
 	'_wp_frame_r2',
 	'_wp_frame_mark',
 	'_wp_plugin_hold',
+	// Reader invalidation journal (runtime/replica.mjs). It is rebuilt on the target.
+	'_wp_replica_dirty',
 	// The mark of an open database import (runtime/import-hold.mjs, #4984).
 	'_wp_undo_import',
 ]);
@@ -35,13 +37,14 @@ export const CATALOG_PREFIX = '_wp_sqlite_mysql_information_schema_';
 const NAMES = new Set(ENGINE_TABLES);
 export const isEngineTable = (name) => NAMES.has(name);
 
-// pagefeather#4984: the tables of the request frame. They hold the state of requests of one site, so a dump does not
-// carry them and no check compares their rows. An older build wrote them into its dumps: the import skips those lines.
+// pagefeather#4984, #3793: request-frame state and the reader invalidation journal belong to this object, so a dump
+// does not carry them and no check compares their rows. An older build wrote some into dumps: import skips those lines.
 // deploy/lib/engine_tables.py and deploy/import/sqlite-transfer.py hold the same list; a test compares them.
-export const DUMP_SKIPPED_TABLES = Object.freeze(['_wp_frame', '_wp_frame_r2', '_wp_frame_mark', '_wp_plugin_hold']);
+export const DUMP_SKIPPED_TABLES = Object.freeze(['_wp_frame', '_wp_frame_r2', '_wp_frame_mark', '_wp_plugin_hold', '_wp_replica_dirty']);
 const SKIPPED = new Set(DUMP_SKIPPED_TABLES);
 // SQLite names ignore case.
 export const isDumpSkipped = (name) => SKIPPED.has(String(name).toLowerCase());
+export const isReplicaWatch = (name) => /^_wp_replica_watch_/i.test(String(name));
 
 // pagefeather#5152: the table that `wrangler dev` keeps in a local object. It is the platform's: a dump does not
 // carry it, the import does not drop it and no count holds it. deploy/lib/engine_tables.py has the same list.

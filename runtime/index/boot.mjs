@@ -1,4 +1,5 @@
 // Boot the PHP runtime with the Worker state supplied by the caller.
+import { readerCount } from '../replica.mjs';
 import { normalizeSqlMode } from '../../deploy/provision/provider-caps.mjs';
 import { installPhpBasicAuth } from '../php-auth.mjs';
 import { installPhpSelf } from '../php-self.mjs';
@@ -92,6 +93,9 @@ async function bootSteps(origin, ctx, failed) {
 	const runAt = ctx.runEpoch;
 	const gen = rt.bootGen; // #566: a drop during this boot makes it superseded (before instantiation) or an orphan (after)
 	rt.bootOrigin = origin;
+	const isolateGated = ctx.isolateGateOn?.() === true;
+	const isolateLeaseToken = isolateGated ? ctx.isolatePhpGate?.leaseToken?.(rt) : null;
+	let pendingOffer = 'none';
 	// #724 review, finding 3: the waits below exist only for reuse and the gate; with both off, boot() runs as main
 	// (no added await).
 	if (reuseActive() || gateSettings(ctx.env).on) {
@@ -102,7 +106,8 @@ async function bootSteps(origin, ctx, failed) {
 		while (rt.instantiating) await rt.instantiating;
 		// A spare still being offered (its runtime's exit handlers settle in a microtask): wait for it, bounded. If
 		// it is late, this boot goes without it, and the late offer is refused (a newer runtime then exists).
-		await rt.spare.waitPending(PENDING_OFFER_MS);
+		pendingOffer = await rt.spare.waitPending(isolateGated ? 1000 : PENDING_OFFER_MS,
+			{ keepOnTimeout: isolateGated });
 		// #603 (B) test seam: BOOT_TEST_DELAY_MS lengthens the wait, so a drop can land in it (boot-race-e2e.sh)
 		if (bootTestDelayMs(ctx.env) && bootTestDelayAt(ctx.env) === 'wait') await new Promise((ok) => setTimeout(ok, bootTestDelayMs(ctx.env)));
 		// #603 (B): a drop during the waits superseded this boot. It instantiates nothing and hands off to the
@@ -117,8 +122,33 @@ async function bootSteps(origin, ctx, failed) {
 	try {
 		bootGate(ctx);
 	} catch (e) {
+		if (isolateGated && rt.readerIndex >= 0 && e instanceof BootRefused)
+			ctx.isolatePhpGate?.clearOwner(rt, 'boot-gate-refused');
 		dropRuntime();
 		throw e;
+	}
+	// A different Durable Object actor must not allocate PHP without the
+	// isolate memory lease, even if its own actor lock is free.
+	if (isolateGated && !ctx.isolatePhpGate?.assertOwner(rt)) {
+		ctx.isolatePhpGate?.fail(rt, 'boot-without-lease', { token: isolateLeaseToken });
+		dropRuntime();
+		throw new Error('PHP boot without isolate memory grant');
+	}
+	if (isolateGated && !ctx.isolatePhpGate.failed) {
+		const held = ledger.runtimes(-1, ctx.heapOf);
+		const cannotCountOldMemory = typeof WeakRef !== 'function' && rt.memoryPool?.serial > 0 && !rt.spare.mib;
+		if (pendingOffer === 'timeout' || cannotCountOldMemory ||
+			(held.memLive > 0 && (!rt.spare.mib || held.memLive > 1))) {
+			if (rt.readerIndex >= 0) {
+				const refusal = { retiredMiB: held.retiredMemMiB, decision: ++rt.gateDecisions };
+				ctx.isolatePhpGate.clearOwner(rt, 'reader-memory-refused');
+				dropRuntime();
+				throw new BootRefused(refusal);
+			}
+			// A primary must remain able to serve the shop. Fence readers and
+			// continue with baseline recovery when its old memory was not offered.
+			ctx.isolatePhpGate.fail(rt, 'unoffered-primary-memory', { token: isolateLeaseToken, fence: false });
+		}
 	}
 	// #598 / #603: the retired runtime's memory, zeroed, when one was kept (PHP_MEMORY_REUSE=on); else null and the
 	// loader imports a new memory of the module's own limits.
@@ -142,6 +172,18 @@ async function bootSteps(origin, ctx, failed) {
 	let built = null;
 	failed.run = () => {
 		instEnd();
+		if (isolateGated) {
+			ctx.isolatePhpGate?.fail(rt, 'boot-failed', { token: isolateLeaseToken });
+			// A superseded boot may hold an old runtime, but must not drop
+			// the successor's boot slot.
+			if (gen === rt.bootGen && serial === rt.runtimeSerial) dropRuntime();
+			else if (inst0 && built !== null) {
+				rt.droppedAtSerial.set(built, serial);
+				rt.retirer.retire(built, true);
+			}
+			if (reuse) console.log(JSON.stringify({ m: 'mem-reuse', bootFailed: LEDGER_MIB(reuse.buffer.byteLength) }));
+			return;
+		}
 		const queued = inst0 && built !== null;
 		if (queued) {
 			rt.droppedAtSerial.set(built, serial);
@@ -373,6 +415,9 @@ async function bootSteps(origin, ctx, failed) {
 	}
 	const tSalted = Date.now(); // #1022 E2: after the salts' digests (init's first I/O-like awaits)
 	lines.push(`define('WP_HOME', ${JSON.stringify(origin)});`);
+	// On the experimental reader path only, avoid WooCommerce's per-order
+	// debug text accumulating in the persistent PHP memory file system.
+	if (readerCount(ctx.env) > 0) lines.push("define('SKYPHUSION_DOSQL_WOO_STEPLOG_TEXT_OFF', true);");
 	if (ctx.dbHandler && ctx.env.DB_IN_DO !== 'on') lines.push("define('PAGEFEATHER_HYPERDRIVE', true);");
 	// The R2 Uploads mu-plugin turns on when the MEDIA binding exists.
 	if (ctx.env.MEDIA) lines.push(`define('R2_UPLOADS', true);`);
@@ -415,6 +460,7 @@ async function bootSteps(origin, ctx, failed) {
 	}
 	// Real SQL transactions (php/real-transactions.php, #60): the database in the
 	// object only. REAL_TRANSACTIONS=off turns them off (to measure).
+	if (ctx.env.DOSQL_READER_TURN === true && ctx.env.DB_IN_DO === 'on') lines.push("define('PF_SQLITE_READER', true);");
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.REAL_TRANSACTIONS !== 'off') lines.push(`define('JS_REAL_TRANSACTIONS', true);`);
 	// #4863: the object runs a table rebuild as one list (php/d1-pdo.php). Deno and a D1 or Bunny database do not.
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on') lines.push(`define('JS_SQL_LIST', true);`);

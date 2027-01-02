@@ -10,6 +10,19 @@
  */
 add_filter( 'woocommerce_defer_transactional_emails', '__return_true' );
 
+// Keep WooCommerce order steps; suppress only their debug file text in the reader experiment.
+if ( defined( 'SKYPHUSION_DOSQL_WOO_STEPLOG_TEXT_OFF' ) && SKYPHUSION_DOSQL_WOO_STEPLOG_TEXT_OFF ) {
+	add_filter(
+		'woocommerce_logger_log_message',
+		function ( $message, $level, $context ) {
+			$source = is_array( $context ) ? (string) ( $context['source'] ?? '' ) : '';
+			return 0 === strpos( $source, 'place-order-debug-' ) ? null : $message;
+		},
+		10,
+		3
+	);
+}
+
 /*
  * WooCommerce bumps its cache "transient versions" on every order change: 33
  * writes of _transient_orders-transient-version in one checkout (measured

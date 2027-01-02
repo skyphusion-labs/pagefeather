@@ -79,7 +79,8 @@ def from_sqlite(src, out):
     con.text_factory = Text
     objects = [tuple(bytes(x).decode() for x in o) for o in con.execute(OBJECTS)]
     objects = [o[:3] for o in objects
-               if not engine_tables.skipped(o[3]) and o[3].lower() not in engine_tables.PLATFORM_TABLES]
+               if not engine_tables.skipped(o[3]) and o[3].lower() not in engine_tables.PLATFORM_TABLES
+               and not (o[0] == "trigger" and engine_tables.replica_watch(o[1]))]
     tables = [o for o in objects if o[0] == "table"]
     # A foreign key can point at a UNIQUE index: that index goes before the first child row (pagefeather#5135).
     early = [o for o in objects if o[0] == "index" and re.match(r"CREATE\s+UNIQUE\s+INDEX\b", o[2], re.I)]

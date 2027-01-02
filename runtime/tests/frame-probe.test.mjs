@@ -29,6 +29,12 @@ test('the rolled-back answer is still a 500, says nothing was saved, and is neve
 });
 
 const src = engineSrc();
+function runtimeConstructor() {
+	const start = src.indexOf('export class PhpRuntime extends DurableObject {');
+	const end = src.indexOf('\n\trequestPurge(opts)', start);
+	assert.ok(start >= 0 && end > start, 'the PhpRuntime constructor is present');
+	return src.slice(start, end);
+}
 test('index.js: both write-loss paths answer "rolled back" ONLY behind frameProvesRollback, and /_frame is refused to clients', () => {
 	const uses = [...src.matchAll(/rolledBackResponse\(/g)].length;
 	assert.equal(uses, 3, 'three answer sites: the killed request, the object-answered one, and #794 (a reset-class failure in a surviving isolate, rolled back at once)');
@@ -51,8 +57,10 @@ test('index.js: /_frame-probe is spike-gated and needs HEADROOM_PROBE=on; plain,
 test('index.js: the undo log reads REQUEST_FRAMES when a request arms, not when the log is made', () => {
 	const src = engineSrc();
 	assert.match(src, /createUndoLog\(\{[^}]*frames:\s*\(\)\s*=>/, 'frames is a function');
-	const ctor = src.slice(src.indexOf('export class PhpRuntime'), src.indexOf('export class PhpRuntime') + 1200);
-	assert.match(ctor, /ENV = env;[\s\S]*txnRecover/, 'the constructor sets ENV before its recovery');
+	const ctor = runtimeConstructor();
+	assert.match(ctor, /this\.#engine\.ENV = env;/, 'the engine receives this object environment');
+	assert.match(ctor, /if \(env\.REAL_TRANSACTIONS !== 'off'\) await txnRecover\(ctx\.storage\.sql, ctx\.storage, undo, deleteFrameR2\);/, 'the constructor recovers enabled transactions');
+	assert.ok(ctor.indexOf('this.#engine.ENV = env;') < ctor.indexOf('await txnRecover('), 'the constructor sets ENV before its recovery');
 });
 test('index.js: the Worker logs the /_frame probe raw result, and /_frame answers a spike-token holder', () => {
 	const src = engineSrc();
@@ -82,7 +90,7 @@ test('index.js: x-perf frame carries the running ownTotal, so the close side can
 
 test('#3826: reconstructing PhpRuntime discards the previous recovery latch before the gated recovery', () => {
 	const src = engineSrc();
-	const ctor = src.slice(src.indexOf('export class PhpRuntime'), src.indexOf('export class PhpRuntime') + 1500);
+	const ctor = runtimeConstructor();
 	assert.match(ctor, /this\.#engine = env\.DB_IN_DO === 'on' \? createEngine\(\) : worker;[\s\S]*const \{ undo, deleteFrameR2 \} = this\.#engine;/);
-	assert.match(ctor, /ctx\.blockConcurrencyWhile\(async \(\) => \{\s*await txnRecover\(ctx\.storage\.sql, ctx\.storage, undo,/);
+	assert.match(ctor, /if \(env\.DB_IN_DO === 'on' && \(env\.REAL_TRANSACTIONS !== 'off' \|\| primaryObject && !readers\)\)\s*ctx\.blockConcurrencyWhile\(async \(\) => \{\s*if \(retirePrevious\) await retirePrevious\(\);\s*if \(env\.REAL_TRANSACTIONS !== 'off'\) await txnRecover\(ctx\.storage\.sql, ctx\.storage, undo, deleteFrameR2\);/, 'a replaced object retires before transaction recovery in the concurrency gate');
 });

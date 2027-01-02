@@ -16,7 +16,7 @@ import { isPlatformFailure } from '../write-loss.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import {
 	createDbState, createFaultState, dbConnStats, shapeTableNames, countTable, d1ping, undoFor, txnOp, txnRecover,
-	txnEndStrict, txnEnd, sqlStatement, sqlRun, dumpTo, importInto, importKeysOff, resettable, dbping, tableCounts,
+	txnEndStrict, txnEnd, sqlStatement, sqlRun, sqlChecksOff, dumpTo, importInto, importKeysOff, resettable, dbping, tableCounts, namesRecoveryTable,
 } from '../index/db-bridge.mjs';
 import { END_FAIL_MESSAGE, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
 import { createUndoLog, mayWrite, statementKind } from '../undo-log.mjs';
@@ -357,6 +357,24 @@ test('#5196: a child in one part and its parent in a later one; keys pointing bo
 	assert.equal(t.keys(), 1);
 });
 
+test('#3793 a reader watcher is not treated as a site trigger that forces foreign keys off', async () => {
+	const t = fkTarget();
+	t.db.exec(FK_PAR);
+	t.db.exec(FK_CHI);
+	t.db.exec('INSERT INTO par VALUES (7)');
+	t.db.exec('CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER)');
+	t.db.exec('INSERT INTO _wp_replica_dirty VALUES (0, 0, NULL)');
+	t.db.exec('CREATE TRIGGER _wp_replica_watch_0_INSERT AFTER INSERT ON chi BEGIN UPDATE _wp_replica_dirty SET dirty = 1 WHERE slot = 0; END');
+	let syncs = 0;
+	t.storage.sync = async () => { syncs++; };
+	const state = createDbState(); state.sqlStorage = t.storage;
+	const reply = await sqlChecksOff(t.db, { sql: 'INSERT INTO chi VALUES (1, 7)' }, state, createFaultState(), newStats(), () => {}, () => false);
+	assert.equal(reply.ok, true);
+	assert.equal(syncs, 0, 'an ordinary allowed INSERT did not take the keys-off path');
+	assert.equal(t.keys(), 1);
+	assert.deepEqual(t.all('SELECT dirty FROM _wp_replica_dirty'), [[1]]);
+});
+
 test('#5196: replace=1 drops a parent before its child, both with rows, and runs no cascade', async () => {
 	const t = fkTarget();
 	for (const sql of [FK_PAR, FK_CHI, 'INSERT INTO par VALUES (1)', 'INSERT INTO chi VALUES (1, 1)']) t.db.exec(sql);
@@ -440,6 +458,49 @@ test('dumpTo then importInto round trip over an in-memory fake; replace and appe
 	assert.throws(() => importInto(dst.db, dst.storage, text, true, true), /replace=1 and append=1 together/);
 	assert.equal(importInto(dst.db, dst.storage, JSON.stringify({ sql: 'INSERT INTO a (name) VALUES (?)', params: ['three'] }), false, true).statements, 1);
 	assert.throws(() => importInto(dst.db, dst.storage, '{"error":"x"}', false, true), /the dump has an error line: x/);
+});
+
+test('#3793 a reader journal and its site-table watchers stay out of a backup that loads into an empty object', async () => {
+	const src = fakeSql();
+	src.db.exec('CREATE TABLE wp_options (name TEXT PRIMARY KEY, value TEXT)');
+	src.db.exec("INSERT INTO wp_options VALUES ('blogname', 'reader test')");
+	src.db.exec('CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER)');
+	src.db.exec('INSERT INTO _wp_replica_dirty VALUES (0, 0, NULL)');
+	src.db.exec('CREATE TRIGGER _wp_replica_watch_0_INSERT AFTER INSERT ON wp_options BEGIN UPDATE _wp_replica_dirty SET dirty = 1 WHERE slot = 0; END');
+	const state = createDbState(); state.sqlDb = src.db;
+	let text = '';
+	await dumpTo({ write: async (bytes) => { text += Buffer.from(bytes).toString(); }, close: async () => {} }, {}, 'object', state, () => true, true);
+	assert.doesNotMatch(text, /_wp_replica_(?:dirty|watch_)/, 'both the journal and a watcher on a SITE table are omitted');
+	const dst = fakeSql();
+	const result = importInto(dst.db, dst.storage, text, false, false);
+	assert.equal(result.ok, true);
+	assert.deepEqual([...dst.db.exec('SELECT name, value FROM wp_options').raw()], [['blogname', 'reader test']]);
+	assert.deepEqual([...dst.db.exec("SELECT name FROM sqlite_master WHERE name LIKE '_wp_replica_%'").raw()], []);
+});
+
+test('#3793 an appended restore part discards a validated reader journal and clears its old image only on commit', () => {
+	const t = fakeSql();
+	t.db.exec('CREATE TABLE wp_options (name TEXT PRIMARY KEY, value TEXT)');
+	t.db.exec('CREATE TABLE _wp_replica_dirty(slot INTEGER PRIMARY KEY, dirty INTEGER NOT NULL, rid INTEGER)');
+	const image = { from: 'old copy' };
+	const replicaState = { image, oversizedAt: 1 };
+	assert.throws(() => importInto(t.db, t.storage, JSON.stringify({ sql: 'INSERT INTO missing VALUES (1)' }), false, true, replicaState), /no such table/);
+	assert.equal(replicaState.image, image, 'a failed part keeps the old image');
+	assert.equal(t.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_replica_dirty'").one().n, 1);
+	const part = JSON.stringify({ sql: "INSERT INTO wp_options VALUES ('blogname', 'restored')" });
+	assert.equal(importInto(t.db, t.storage, part, false, true, replicaState).ok, true);
+	assert.equal(replicaState.image, null);
+	assert.equal(Object.hasOwn(replicaState, 'oversizedAt'), false);
+	assert.equal(t.db.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_wp_replica_dirty'").one().n, 0);
+});
+
+test('#3793 recovery-name guard reserves the journal and watcher identifiers, not their use as data', () => {
+	for (const sql of [
+		'CREATE TABLE _wp_replica_dirty (slot INTEGER)',
+		'INSERT INTO _wp_replica_dirty VALUES (0)',
+		'CREATE TRIGGER _wp_replica_watch_0_INSERT AFTER INSERT ON wp_options BEGIN SELECT 1; END',
+	]) assert.equal(namesRecoveryTable(sql), true, sql);
+	assert.equal(namesRecoveryTable("INSERT INTO wp_options VALUES ('_wp_replica_dirty')"), false);
 });
 
 test('#5084 64-bit integers and infinite REALs come back exactly, one result column per table column', async () => {

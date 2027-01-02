@@ -43,7 +43,7 @@ export const ROLLED_BACK_MESSAGE = 'The request did not complete. Nothing was sa
 // fault (#976, #1004): the same marker objectErrorHeaders uses, and no x-isolate-reset.
 // A false x-isolate-reset: memory would be counted with the real memory resets.
 function lossKindHeaders(kind) {
-	if (kind === 'internal' || kind === 'storage-full') return { 'x-platform-error': kind };
+	if (kind === 'internal' || kind === 'storage-full' || kind === 'overloaded') return { 'x-platform-error': kind };
 	return { 'x-isolate-reset': kind === 'storage' || kind === 'table-change' ? kind : 'memory' };
 }
 /**
@@ -57,6 +57,7 @@ export function lossKindOf(headers) {
 	if (reset === 'storage' || reset === 'table-change') return reset;
 	if (reset === 'memory') return 'memory';
 	if (headers.get('x-platform-error') === 'storage-full') return 'storage-full';
+	if (headers.get('x-platform-error') === 'overloaded') return 'overloaded';
 	return 'internal';
 }
 /**

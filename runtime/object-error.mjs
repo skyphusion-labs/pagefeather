@@ -54,6 +54,16 @@ export function classifyObjectError(e) {
 	return null;
 }
 
+// A failed reader page can be served by the primary. Keep this reason fixed;
+// platform error messages can contain site data and must not reach a header.
+export function readerFallbackReason(e) {
+	if (e?.code === 'unsupported-schema') return 'unsupported-schema';
+	const kind = classifyObjectError(e);
+	if (kind === 'memory' || kind === 'storage' || kind === 'table-change') return kind + '-reset';
+	if (kind === 'storage-full' || kind === 'overloaded') return kind;
+	return e?.retryable ? 'retryable' : 'exception';
+}
+
 /** A kind where the object was reset (memory, storage or table-change), not a full queue. */
 export function isResetKind(kind) {
 	return kind === 'memory' || kind === 'storage' || kind === 'table-change';

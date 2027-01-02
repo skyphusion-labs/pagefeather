@@ -13,6 +13,7 @@ import { txnRecover } from './db-bridge.mjs';
 import { SEND_TIMEOUT_MS, tickMailFor, sendPending } from './email.mjs';
 import { ocSettle } from './object-cache.mjs';
 import { PHP_SHED } from '../php-lock.mjs';
+import { ISOLATE_PHP_SHED } from '../isolate-php-gate.mjs';
 import { purgeEarliest, onAsk, PURGE_GAP_MS } from '../purge-state.mjs';
 
 const PURGE_POLL_MS = 1000;
@@ -32,6 +33,19 @@ function purgeWhileWaiting(object, key) {
 	};
 	last = send();
 	return () => { waiting = false; clearTimeout(timer); return last; };
+}
+
+// An isolate lease refusal runs no PHP. If this alarm had already consumed
+// its due marks, restore them and pull the next attempt forward.
+export async function retryIsolateBusyCron(storage, { begun, emailRush, emailDueAt, env, now = Date.now() }) {
+	if (begun) {
+		if (emailRush) await storage.put(EMAIL_DUE_KEY, emailDueAt);
+		await storage.put(CRON_BACKLOG_KEY, now - cronBacklogGapMs(env));
+	}
+	const at = now + EMAIL_RETRY_MS;
+	const current = await storage.getAlarm();
+	if (current === null || current === undefined || Number(current) > at)
+		await setAlarmRecorded(storage, at, now, 'isolate-busy');
 }
 
 export async function runRuntimeAlarm(workerState) {
@@ -117,6 +131,7 @@ export async function runRuntimeAlarm(workerState) {
 			const sql = this.env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 			const realTxn = sql && this.env.REAL_TRANSACTIONS !== 'off';
 			let runStart;
+			let begun = false;
 			// #5250: the leg's mail counts the writes lost from its own start, not those of requests it waited behind.
 			let failFrom = takeTurn ? null : 0;
 			// Everything that changes state for this leg. With takeTurn it runs inside the leg's PHP lock turn (#5250).
@@ -131,6 +146,7 @@ export async function runRuntimeAlarm(workerState) {
 				// Stored BEFORE the run (#470): a run an isolate reset kills still counts as the last one.
 				await this.ctx.storage.put(CRON_LAST_KEY, Date.now());
 				await this.ctx.storage.delete(CRON_BACKLOG_KEY); // #1120: consumed by this leg; a leg that dies leaves no mark behind
+				begun = true;
 				if (blockedSince) await this.ctx.storage.delete(CRON_BLOCKED_KEY); // #5250
 				if (typeof this.ctx.storage.sync === 'function') await this.ctx.storage.sync();
 				// #394: the ledger at the start of a cron leg, when MEM_LEDGER=on (a cron leg has no operator header).
@@ -157,7 +173,7 @@ export async function runRuntimeAlarm(workerState) {
 				// #4951: under the PHP lock, as the leg's own recovery is (cronFrame): it deletes files.
 				if (realTxn) await withPhp(async () => {
 					await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);
-				});
+				}, { gate: false });
 			}
 			// #5250: the leg waits in the PHP queue like a request, for at most cronWaitMs; a waiter shed there never runs.
 			let queuedAt = 0, stopPurges = null;
@@ -203,12 +219,16 @@ export async function runRuntimeAlarm(workerState) {
 					cr = { deferred: 'boot-refused' };
 				}
 				// #5250: no turn, or a hold at the turn. Nothing ran and no run record was written; the mark stays, the next tick is armed.
-				if (cr === PHP_SHED || (cr && cr.notRun)) {
-					const skip = cr === PHP_SHED ? { skipped: 'no-turn', waitedMs: queuedAt ? Date.now() - queuedAt : 0 } : { skipped: cr.notRun, waitedMs: cr.waitedMs };
+				if (cr === PHP_SHED || cr === ISOLATE_PHP_SHED || (cr && cr.notRun)) {
+					const skip = cr === ISOLATE_PHP_SHED ? { skipped: 'isolate-busy', waitedMs: queuedAt ? Date.now() - queuedAt : 0 }
+						: cr === PHP_SHED ? { skipped: 'no-turn', waitedMs: queuedAt ? Date.now() - queuedAt : 0 }
+							: { skipped: cr.notRun, waitedMs: cr.waitedMs };
 					console.log(JSON.stringify({ m: 'cron', ...skip }));
 					await this.ctx.storage.put(CRON_SKIP_KEY, { t: Date.now(), ...skip, phpPending: workerState.phpPending });
 					// With no turn to wait for, the run record is written before the lock. Closed here, or the next leg counts a death.
 					if (runStart) await this.ctx.storage.put(CRON_RUN_KEY, cronRunDeferred(await this.ctx.storage.get(CRON_RUN_KEY), Date.now(), skip.skipped));
+					if (cr === ISOLATE_PHP_SHED) await retryIsolateBusyCron(this.ctx.storage,
+						{ begun, emailRush, emailDueAt, env: this.env });
 					break leg;
 				}
 				if (cr && cr.ended) cr = { deferred: 'ended', ...(cr.lostWrites > 0 ? { lostWrites: cr.lostWrites } : {}) }; // bd1201 (#1571): the lock ended this leg; it touched nothing of the next run, and closes as a deferral
