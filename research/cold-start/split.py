@@ -42,13 +42,13 @@ def project(event):
     return dict(out, line={k: v for k, v in src.items() if k in LINE and isinstance(v, (int, float, str))})
 
 
-def export(fetch, query, names, rows, write):
+def export(fetch, query, names, rows, write, pick=project):
     times = [r['at'] for r in rows if 'at' in r]
     lo, hi, n = min(times) - MARGIN_MS, max(times) + MARGIN_MS, 0
     for name in names:
         seen = set()
         for e in fetch(query, name, lo, hi):
-            p = project(e)
+            p = pick(e)
             key = p and json.dumps(p, sort_keys=True)
             if not p or key in seen:  # the two halves of a cut timeframe overlap
                 continue
@@ -56,6 +56,23 @@ def export(fetch, query, names, rows, write):
             write(p)
             n += 1
     return n
+
+
+def save_logs(setup, rows, to, pick=project):
+    """Export the logs of the sites in the setup file to a new file."""
+    with open(setup) as f:
+        setup = json.load(f)
+    if os.environ.get('CLOUDFLARE_ACCOUNT_ID') != setup['account']:
+        raise SystemExit('refused: CLOUDFLARE_ACCOUNT_ID is not the account of the setup file')
+    spec = importlib.util.spec_from_file_location('export4380', os.path.join(HERE, '..', 'repeat-4380', 'export.py'))
+    ex = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ex)
+    got = []
+    n = export(ex.fetch, ex.api, [s['name'] for s in setup['sites']], rows, got.append, pick)
+    with open(to, 'x') as f:  # only after the whole export, so a part of one is never taken for all of it
+        f.writelines(json.dumps(p) + '\n' for p in got)
+    print('%d log records' % n)
+    return 0
 
 
 # ---------- join ----------
@@ -230,19 +247,7 @@ def main(argv):
     if a.cmd == 'logs':
         if not a.setup or not a.out:
             ap.error('logs needs --setup and --out')
-        with open(a.setup) as f:
-            setup = json.load(f)
-        if os.environ.get('CLOUDFLARE_ACCOUNT_ID') != setup['account']:
-            raise SystemExit('refused: CLOUDFLARE_ACCOUNT_ID is not the account of the setup file')
-        spec = importlib.util.spec_from_file_location('export4380', os.path.join(HERE, '..', 'repeat-4380', 'export.py'))
-        ex = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ex)
-        got = []
-        n = export(ex.fetch, ex.api, [s['name'] for s in setup['sites']], rows, got.append)
-        with open(a.out, 'x') as f:  # only after the whole export, so a part of one is never taken for all of it
-            f.writelines(json.dumps(p) + '\n' for p in got)
-        print('%d log records' % n)
-        return 0
+        return save_logs(a.setup, rows, a.out)
     if a.cmd == 'split' and not a.logs:
         ap.error('split needs --logs')
     print(json.dumps(split(rows, lines(a.logs)) if a.cmd == 'split' else pilot(rows), indent=2))
