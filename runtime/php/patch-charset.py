@@ -643,15 +643,50 @@ DERIVE_OLD = """			$charset = substr( $collation, 0, strpos( $collation, '_' ) )
 DERIVE_NEW = """			$charset = $this->pf_charset_of_collation( $collation );
 """
 
-# SHOW CREATE TABLE: a column that differs from the table. utf8mb4_0900_ai_ci on a utf8mb4 table is not shown:
-# records made before this patch hold it for every column that named none.
+# SHOW CREATE TABLE: a column that differs from the table, and each _bin or _cs column (#5298). A primary key of its own
+# takes such a collation only when its column names it, so the text of the table must. Not when a foreign key points at
+# just the columns of that key: a key that keeps the case fails each write then (#5295), and a table of an older record
+# must still load. utf8mb4_0900_ai_ci on a utf8mb4 table is not shown: records made before this patch hold it for every
+# column that named none.
 SHOW_OLD = """			$sql .= ' ' . $column['COLUMN_TYPE'];
 """
 SHOW_NEW = """			$sql .= ' ' . $column['COLUMN_TYPE'];
 			// pagefeather#5188
 			$pf_col = (string) $column['COLLATION_NAME'];
 			$pf_of  = explode( '_', (string) $table_info['TABLE_COLLATION'] )[0];
-			if ( '' !== $pf_col && $pf_col !== $table_info['TABLE_COLLATION'] && ! ( 'utf8mb4_0900_ai_ci' === $pf_col && 'utf8mb4' === $pf_of ) ) {
+			$pf_differs = $pf_col !== $table_info['TABLE_COLLATION'] && ! ( 'utf8mb4_0900_ai_ci' === $pf_col && 'utf8mb4' === $pf_of );
+			$pf_case    = ! $pf_differs && 1 === preg_match( '/_(bin|cs)$/i', $pf_col ); // pagefeather#5298
+			if ( $pf_case && ! isset( $pf_held ) ) {
+				// The columns of the primary key, when a foreign key points at just them.
+				$pf_held = array();
+				$pf_key  = array();
+				foreach ( $grouped_constraints['PRIMARY'] ?? array() as $pf_part ) {
+					$pf_key[] = strtolower( $pf_part['COLUMN_NAME'] );
+				}
+				sort( $pf_key, SORT_STRING ); // column names such as 1e1 and 10 are not numbers
+				// The keys of this database that name this table. A key can name its database (wp.p), and the record keeps that
+				// word as written; SQLite points each key at the table here.
+				$pf_rows = ! $pf_key ? array() : $this->execute_sqlite_query(
+					sprintf(
+						'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE',
+						$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $table_is_temporary, 'key_column_usage' ) )
+					),
+					array( $database, $table_name )
+				)->fetchAll( PDO::FETCH_NUM );
+				$pf_keys = array();
+				foreach ( $pf_rows as $pf_row ) {
+					$pf_keys[ $pf_row[0] ][ $pf_row[1] ][] = strtolower( $pf_row[2] );
+				}
+				foreach ( $pf_keys as $pf_child ) {
+					foreach ( $pf_child as $pf_columns ) {
+						sort( $pf_columns, SORT_STRING );
+						if ( $pf_columns === $pf_key ) {
+							$pf_held = $pf_key;
+						}
+					}
+				}
+			}
+			if ( '' !== $pf_col && ( $pf_differs || ( $pf_case && ! in_array( strtolower( $column['COLUMN_NAME'] ), $pf_held, true ) ) ) ) {
 				if ( $column['CHARACTER_SET_NAME'] !== $pf_of ) {
 					$sql .= ' CHARACTER SET ' . $column['CHARACTER_SET_NAME'];
 				}

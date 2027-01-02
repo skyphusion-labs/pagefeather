@@ -589,6 +589,81 @@ for (const mode of ['list', 'plain', 'native']) {
 		assert.match(a[0][1], /`b` varbinary\(5\) DEFAULT NULL/);
 		assert.match(a[0][1], /DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci/);
 	});
+
+	// pagefeather#5298: the collation is the table's, and the text still names it. Without that name the key of the table
+	// that the text makes ignores the case, and a restore refuses the second row.
+	test(`the text of SHOW CREATE TABLE makes a table that takes the same rows (${mode})`, { skip }, async () => {
+		for (const [set, collation] of [['utf8mb4', 'utf8mb4_bin'], ['utf8mb4', 'utf8mb4_0900_as_cs'], ['latin1', 'latin1_bin']]) {
+			const made = `CREATE TABLE t (name varchar(20) COLLATE ${collation} NOT NULL, id int NOT NULL AUTO_INCREMENT, v text COLLATE ${collation}, e enum('a','b') COLLATE ${collation}, s set('a','b') COLLATE ${collation}, b varbinary(5), PRIMARY KEY (name), UNIQUE KEY id (id)) DEFAULT CHARSET=${set} COLLATE=${collation}`;
+			const [[[, text]]] = await after([made], ['SHOW CREATE TABLE t']);
+			for (const column of ['`name` varchar(20)', '`v` text', "`e` enum('a','b')", "`s` set('a','b')"]) {
+				assert.ok(text.includes(`${column} COLLATE ${collation}`), `${column}: ${text}`);
+			}
+			assert.match(text, /`b` varbinary\(5\) DEFAULT NULL/);
+			const [a, A, again, now] = await after([text], ["INSERT INTO t (name) VALUES ('a')", "INSERT INTO t (name) VALUES ('A')", "INSERT INTO t (name) VALUES ('a')", 'SHOW CREATE TABLE t']);
+			assert.deepEqual([a, A], [[], []], collation);
+			assert.match(String(again), /Duplicate entry|UNIQUE constraint failed/, collation);
+			assert.equal(now[0][1].replace(/ AUTO_INCREMENT=\d+/, ''), text, collation);
+		}
+	});
+
+	// A key that a foreign key points at and that keeps the case fails each write (#5295). The text of an older table of
+	// this shape must make tables that load.
+	test(`SHOW CREATE TABLE does not name the _bin collation of a key that a foreign key points at (${mode})`, { skip }, async () => {
+		const parent = (more = '') => `CREATE TABLE p (name varchar(20) COLLATE utf8mb4_bin NOT NULL, id int NOT NULL AUTO_INCREMENT${more}, PRIMARY KEY (name), UNIQUE KEY id (id)) COLLATE=utf8mb4_bin`;
+		const child = 'CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20), FOREIGN KEY (n) REFERENCES P (NAME)) COLLATE=utf8mb4_bin';
+		const named = /`name` varchar\(20\) COLLATE utf8mb4_bin NOT NULL/;
+		const bare = /`name` varchar\(20\) NOT NULL/;
+		const row = "INSERT INTO p (name) VALUES ('a')";
+		for (const [tables, setup, writes] of [
+			[['p', 'c'], [parent(), row, child], [row, "INSERT INTO c VALUES (1, 'a')"]],
+			[['p'], [parent(', up varchar(20), FOREIGN KEY (up) REFERENCES p (name)')], [row, "INSERT INTO p (name, up) VALUES ('b', 'a')"]],
+			// The key names its database.
+			...['wp.p', '`WP`.`p`'].map((p) => [['p', 'c'], [parent(), row, child.replace('P (NAME)', `${p} (name)`)], [row, "INSERT INTO c VALUES (1, 'a')"]]),
+		]) {
+			const texts = (await after(setup, tables.map((t) => `SHOW CREATE TABLE ${t}`))).map((r) => r[0][1]);
+			assert.match(texts[0], bare);
+			ok(await after(texts, writes));
+		}
+		const [alone] = await after([parent()], ['SHOW CREATE TABLE p']);
+		assert.match(alone[0][1], named);
+		// A temporary table of the same name: no foreign key points at it. The bridge has no temporary tables.
+		if (mode === 'native') {
+			const [temporary] = await after([parent(), child, parent().replace('TABLE', 'TEMPORARY TABLE')], ['SHOW CREATE TABLE p']);
+			assert.match(temporary[0][1], named);
+		}
+	});
+
+	// Column names that read as the same number: the two lists of names must still compare as text.
+	test(`SHOW CREATE TABLE compares the names of key columns as text (${mode})`, { skip }, async () => {
+		const setup = [
+			'CREATE TABLE p (`1e1` varchar(20) COLLATE utf8mb4_bin NOT NULL, `10` varchar(20) COLLATE utf8mb4_bin NOT NULL, id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (`1e1`, `10`), UNIQUE KEY id (id)) COLLATE=utf8mb4_bin',
+			'CREATE TABLE c (id int NOT NULL PRIMARY KEY, a varchar(20), b varchar(20), FOREIGN KEY (a, b) REFERENCES p (`10`, `1e1`)) COLLATE=utf8mb4_bin',
+		];
+		const texts = (await after(setup, ['SHOW CREATE TABLE p', 'SHOW CREATE TABLE c'])).map((r) => r[0][1]);
+		assert.doesNotMatch(texts[0], /COLLATE utf8mb4_bin NOT NULL/);
+		ok(await after(texts, ["INSERT INTO p (`1e1`, `10`) VALUES ('a', 'b')", "INSERT INTO c VALUES (1, 'b', 'a')"]));
+	});
+
+	// The foreign key takes the other unique key, so the primary key can keep the case, and the rows need it.
+	test(`SHOW CREATE TABLE names a _bin key when a foreign key points at more columns (${mode})`, { skip }, async () => {
+		const setup = [
+			'CREATE TABLE p (a varchar(20) COLLATE utf8mb4_bin NOT NULL, b varchar(20) NOT NULL, id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (a), UNIQUE KEY ab (a, b), UNIQUE KEY id (id)) COLLATE=utf8mb4_bin',
+			'CREATE TABLE c (id int NOT NULL PRIMARY KEY, x varchar(20), y varchar(20), FOREIGN KEY (x, y) REFERENCES p (a, b)) COLLATE=utf8mb4_bin',
+		];
+		const texts = (await after(setup, ['SHOW CREATE TABLE p', 'SHOW CREATE TABLE c'])).map((r) => r[0][1]);
+		assert.match(texts[0], /`a` varchar\(20\) COLLATE utf8mb4_bin NOT NULL/);
+		ok(await after(texts, ["INSERT INTO p (a, b) VALUES ('A', 'x')", "INSERT INTO p (a, b) VALUES ('a', 'y')", "INSERT INTO c VALUES (1, 'a', 'y')"]));
+	});
+
+	test(`SHOW CREATE TABLE leaves out the collation of the table, and utf8mb4_0900_ai_ci (${mode})`, { skip }, async () => {
+		const [a, b] = await after(
+			['CREATE TABLE t (v varchar(5)) COLLATE=utf8mb4_unicode_ci', 'CREATE TABLE u (v varchar(5) COLLATE utf8mb4_0900_ai_ci) COLLATE=utf8mb4_bin'],
+			['SHOW CREATE TABLE t', 'SHOW CREATE TABLE u'],
+		);
+		assert.match(a[0][1], /`v` varchar\(5\) DEFAULT NULL/);
+		assert.match(b[0][1], /`v` varchar\(5\) DEFAULT NULL/);
+	});
 }
 
 // pagefeather#5188: a primary key that is an index of its own, with a foreign key that points at it. SQLite refuses each
