@@ -201,6 +201,22 @@ class Split(unittest.TestCase):
             k = out['copies']['1']['kinds']['new']
             self.assertEqual((k['joinedPerSitting'], 'split' in k, out['pass']), ([20 - lost, 20], ok, ok))
         self.assertIn('under 90% joined in a sitting (17 of 20)', out['problems'][0])
+        self.assertIn('too few samples joined, so no kind of it passes: do the whole page again one time', out['problems'][-1])
+
+    def test_too_few_joined_in_one_kind_voids_the_whole_page(self):
+        runs = both(kinds=('new', 'quiet'))
+        runs[1] = (runs[1][0], [e for e in runs[1][1] if e['rid'][1:] != '2-new-0'])
+        out = S.split(runs)
+        self.assertIn('split', out['copies']['2']['kinds']['quiet'])
+        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk']), (False, False, True))
+
+    def test_a_void_page_with_a_problem_that_has_no_redo(self):
+        runs = both(later=1.2)
+        runs[0][1].append(dict(rid='again', model='durableObject', line=dict(m='cold', id='1-new-0', at='object')))
+        for bad in (runs, both(approach='a', later=1.2)):  # a sample that ran twice, and parts over 110%
+            last = S.split(bad)['problems'][-1]
+            self.assertIn('stop and ask the maintainer', last)
+            self.assertNotIn('again one time', last)
 
     def test_one_missing_invocation_does_not_join(self):
         (rows, logs), other = both()

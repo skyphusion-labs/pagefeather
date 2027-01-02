@@ -75,7 +75,7 @@ Each one is explained in its own section.
 9. A three-sample trial checks the tools first. A pilot then sizes the run. The numbers of both are thrown away.
 10. A cell that is not finished when its time slot ends is thrown away. Finished cells are kept. One sitting of a page is never split across slots.
 11. Every sample, cold or warm, opens a new connection. If not, connection setup looks like a cost of a cold page.
-12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split. This holds for each copy, kind and sitting on its own, so that a good sitting cannot hide a bad one. A good page can also fail this by chance. With 18 cold samples, two that do not join are enough. If 1 sample in 60 does not join, as in the first trial, about 25% of b-dosql pages fail it, and about 2% with 36 cold samples. That rate comes from one sample, so it is weak.
+12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split. This holds for each copy, kind and sitting on its own, so that a good sitting cannot hide a bad one. A good page can also fail this by chance. With 18 cold samples in each sitting, two that do not join are enough. If 1 sample in 60 does not join, as in the first trial, about 25% of b-dosql pages fail it, and about 2% with 36 cold samples in each sitting. That is why such a page is done again one time. That rate comes from one sample, so it is weak.
 
 ## Each copy against itself
 
@@ -226,17 +226,18 @@ The sizes are per copy and sitting, so a page gets twice as many. They hold for 
 
 **A page that is done again.** Added 2027-01-02, before any result of an experiment ([#5352](https://github.com/skyphusion-labs/pagefeather/issues/5352)).
 
-- One kind over the noise limit on one copy, cold or warm, voids the whole page. No kind of it passes, also not a kind that was within the limit.
+- Two things void the whole page: one kind over the noise limit on one copy, or one kind with under 90% joined on one copy in one sitting. Cold and warm both count. No kind of a void page passes, also not a kind that was good.
 - The whole page is done again: all kinds, both copies, two new sittings.
 - Only the second try counts. A pass from the first try does not stand, and the two tries are never mixed. The result shows the numbers of both.
 - Being under 80% is not a reason to do the page again. The one exception is the one added timer. It needs new samples, so the whole page is measured again with the timer, in two new sittings, and then only those two count, for every kind.
-- A page has one noise redo in total. A page measured with the timer that is over the limit can use it only if the page did not use it before.
+- A page has one redo in total, for noise and the 90% rule together. It needs no new question. A page measured with the timer that is void can use it only if the page did not use it before.
 - `split.py` shows a verdict for each kind, but a page passes only if every cold kind passes on both copies.
-- A page can also fail because a sample ran twice, because the parts are over 110% of the gap, or because too few samples joined. No redo is set for these: stop and ask the maintainer.
+- A page can also fail because a sample ran twice, or because the parts are over 110% of the gap. No redo is set for these: stop and ask the maintainer, also if the page is void too.
+- This is for the pages of a result. The pilot has no redo.
 
 If the better try of each kind could count, chance alone would give more passes.
 
-**Stop.** A page is over the noise limit, is done again one time with two new sittings, and is over it again, in the same kind or another one. Or it is still under 80% after the one added timer.
+**Stop.** A page is void, is done again one time with two new sittings, and is void again, for the same reason and kind or another one. Or it is still under 80% after the one added timer.
 
 **On a fail.** Write up what was measured, and drop Experiment 3.
 

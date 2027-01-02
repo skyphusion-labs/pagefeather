@@ -268,14 +268,18 @@ def split(runs):
     each = [out['copies'][c]['kinds'] for c in h['copies']]
     for kind in kinds:
         out['kinds'][kind] = {'copiesApart': round(differ(med[a, kind], med[b, kind]), 3)}  # shown, never a limit: identical copies differ (#5346)
-    noisy = any(c[kind].get('noiseOk') is False for c in each for kind in kinds)  # the page is done again as a whole, so one noisy kind voids them all (#5352)
+    noisy = any(c[kind].get('noiseOk') is False for c in each for kind in kinds)  # the page is done again as a whole, so one bad kind voids them all (#5352)
     if len(runs) == 2:
         out['pageNoiseOk'] = not noisy
-    if noisy:
-        bad('the page is over the noise limit, so no kind of it passes: do the whole page again one time, and stop if this was that time')
+    thin = any('noSplit' in c[kind] for c in each for kind in kinds)
+    void = noisy or thin
+    if void and h['purpose'] == 'result':
+        why = ' and '.join(w for w, on in (('is over the noise limit', noisy), ('has too few samples joined', thin)) if on)
+        ask = hid or any(c[kind].get('split', {}).get('valid') is False for c in each for kind in kinds)
+        bad('the page %s, so no kind of it passes: %s' % (why, 'it has a problem with no redo too, so stop and ask the maintainer' if ask else 'do the whole page again one time, and stop if this was that time'))
     for kind in h['kinds'] if h['warm'] else []:
         good = lambda c: c[kind].get('noiseOk') and c['warm'].get('noiseOk') and 'split' in c[kind] and c[kind]['split']['valid'] and c[kind]['split']['explained'] >= PASS
-        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and not noisy and all(bool(good(c)) for c in each)
+        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and not void and all(bool(good(c)) for c in each)
     if h['warm']:  # no pass rule applies to the start-only page
         out['pass'] = all(out['kinds'][k]['pass'] for k in h['kinds'])  # the page: every cold kind, on both copies
     if h['purpose'] != 'result':
