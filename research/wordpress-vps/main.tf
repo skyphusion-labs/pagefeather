@@ -1,3 +1,17 @@
+locals {
+  workload_b64 = filebase64("${path.module}/workload.py")
+  linux_boot = replace(file("${path.module}/linux.sh"), "# WORKLOAD_INSTALL", <<-SCRIPT
+    printf '%s' '${local.workload_b64}' | base64 -d > /opt/pf-stock-wp/workload.py
+    chmod 755 /opt/pf-stock-wp/workload.py
+  SCRIPT
+  )
+  freebsd_boot = replace(file("${path.module}/freebsd.sh"), "# WORKLOAD_INSTALL", <<-SCRIPT
+    printf '%s' '${local.workload_b64}' | base64 -D > "$JAIL_ROOT/usr/local/bin/pf-workload.py"
+    chmod 755 "$JAIL_ROOT/usr/local/bin/pf-workload.py"
+  SCRIPT
+  )
+}
+
 resource "vultr_firewall_group" "isolated" {
   description = "${var.run_name}-stock-wp-no-inbound"
 }
@@ -17,7 +31,7 @@ resource "vultr_firewall_rule" "sentinel" {
 resource "vultr_startup_script" "freebsd" {
   name   = "${var.run_name}-stock-wp-freebsd"
   type   = "boot"
-  script = filebase64("${path.module}/freebsd.sh")
+  script = base64encode(local.freebsd_boot)
 }
 
 resource "vultr_instance" "linux" {
@@ -30,7 +44,7 @@ resource "vultr_instance" "linux" {
   enable_ipv6       = false
   backups           = "disabled"
   activation_email  = false
-  user_data         = file("${path.module}/linux.sh")
+  user_data         = local.linux_boot
 
   depends_on = [vultr_firewall_rule.sentinel]
 }

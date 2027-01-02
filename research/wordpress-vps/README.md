@@ -1,9 +1,10 @@
-# Stock WordPress VPS pair (#5356)
+# Tuned stock WordPress VPS pair (#5356, #5358)
 
-This experiment asks whether we can provision a stock WordPress site on each
-of two disposable VPSes, one using Docker on Linux and one using a FreeBSD jail.
-It does not measure or claim a performance difference. Pagefeather is not
-installed on either site.
+This experiment provisions a stock WordPress site on each of two disposable
+VPSes, one using Docker Compose on Linux and one using a FreeBSD jail. The
+stacks are configured as repeatable performance baselines. The workload
+command can also target a Pagefeather URL. It does not deploy Pagefeather or
+claim a performance difference.
 
 Both sites use WordPress 7.2 and WP-CLI 2.12.0, with the byte checks pinned in
 `runtime/build.sh` and `runtime/wp-cli-2.12.0.sha512`. Both use nginx, PHP-FPM
@@ -12,7 +13,26 @@ FreeBSD arm runs all three services in one jail. The installed package and image
 patch versions can differ; each bootstrap writes them to
 `/var/db/pf-stock-wp/versions` on FreeBSD or `/var/lib/pf-stock-wp/versions` on
 Linux. The Linux images use fixed `linux/amd64` manifest digests, resolved from
-Docker Hub on 2027-01-02. This is a site setup trial, not a controlled benchmark.
+Docker Hub on 2027-01-02. The files also record effective PHP memory and
+OPcache settings. This is a site setup trial, not a controlled benchmark.
+
+## Performance profile
+
+Both arms set PHP memory to 256 MiB, OPcache memory to 256 MiB, 20,000
+accelerated files, and a dynamic PHP-FPM pool of at most eight children. Both
+set the MariaDB InnoDB buffer pool to 1 GiB, its log file to 256 MiB, and
+the connection limit to 100. The FreeBSD jail includes `php83-opcache`;
+the Linux image builds the same extension. Both nginx configurations use
+automatic worker count, 2,048 connections per worker, sendfile, TCP push,
+30-second keepalive, and no gzip. This profile targets the default two CPU,
+4 GiB VPS plan. It is a declared starting profile, not a claim of peak speed.
+
+OPcache timestamp validation is off to make repeated reads stable. After a
+WordPress code change, restart PHP-FPM before measuring again. Keep the same
+WordPress version, content, plugin set, client, request mix, warmup, and
+concurrency across targets. Record the image and package patch versions from
+the live hosts. CPU scheduling, jail and Docker overhead, and package builds
+can still differ between the arms.
 
 ## Before a paid run
 
@@ -60,6 +80,7 @@ Linux:
 ```sh
 cat /var/lib/pf-stock-wp/status
 cat /var/lib/pf-stock-wp/versions
+cat /var/lib/pf-stock-wp/workload-smoke.json
 curl -q -fsSL http://127.0.0.1:8080/ | grep 'WordPress baseline'
 curl -q -fsSL http://127.0.0.1:8080/wp-login.php >/dev/null
 ```
@@ -70,6 +91,7 @@ FreeBSD:
 cat /var/db/pf-stock-wp/status
 cat /var/db/pf-stock-wp/versions
 cat /var/db/pf-stock-wp/listeners
+cat /var/db/pf-stock-wp/workload-smoke.json
 fetch -o /dev/null http://127.0.0.1:8080/
 fetch -o /dev/null http://127.0.0.1:8080/wp-admin/
 ```
@@ -78,6 +100,36 @@ fetch -o /dev/null http://127.0.0.1:8080/wp-admin/
 `/var/log/pf-stock-wp-bootstrap.log`. A failed first boot is not a successful
 site provision. Save the status, versions and the relevant log lines as run
 evidence before teardown. The scripts do not print passwords to the log.
+
+## Workload
+
+Terraform embeds `workload.py` into both boot scripts. The ready marker requires
+a small smoke run against `/` and `/wp-json/wp/v2/posts`. The script uses only
+Python's standard library. On Linux, run it as `python3
+/opt/pf-stock-wp/workload.py`. On FreeBSD, run it in the jail as `jexec
+pfstock /usr/local/bin/python3.11 /usr/local/bin/pf-workload.py`.
+
+For a comparison, run the same script from one separate load client that can
+reach each target. For example, use these commands with addresses reachable
+from that client:
+
+```sh
+python3 research/wordpress-vps/workload.py --target stock-linux \
+  --base-url http://LINUX_HOST:8080 --requests 1000 --concurrency 8 >linux.json
+python3 research/wordpress-vps/workload.py --target stock-freebsd \
+  --base-url http://FREEBSD_HOST:8080 --requests 1000 --concurrency 8 >freebsd.json
+python3 research/wordpress-vps/workload.py --target pagefeather \
+  --base-url https://PAGEFEATHER_HOST --requests 1000 --concurrency 8 >pagefeather.json
+```
+
+The current Terraform firewall and loopback listeners do not provide that
+client access. The embedded script is usable for local smoke runs now; a
+separate private load-client path is required for a controlled cross-host
+comparison. The JSON records per-path status counts, response bytes, elapsed
+time and latency. Any non-200 response makes the command fail. The two paths
+are anonymous reads only. They do not establish checkout, admin, cache-cold,
+or write performance. Save client CPU load and target resource use with each
+comparison result.
 
 ## Teardown
 
