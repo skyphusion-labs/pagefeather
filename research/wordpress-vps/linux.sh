@@ -195,6 +195,8 @@ curl -q -fsSL --max-time 20 http://127.0.0.1:8080/wp-admin/ -o /dev/null
   docker compose exec -T php php -i | grep -E '^(memory_limit|opcache.enable|opcache.memory_consumption|opcache.max_accelerated_files) =>'
   MYSQL_PWD="$DB_PASSWORD" docker compose exec -T -e MYSQL_PWD db mariadb -u wp -N \
     -e "SHOW VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size', 'innodb_log_file_size', 'max_connections')"
+  printf '\n== php -m ==\n'
+  docker compose exec -T php php -m
 } > /var/lib/pf-stock-wp/versions
 grep -Eq '^innodb_buffer_pool_size[[:space:]]+1073741824$' /var/lib/pf-stock-wp/versions
 grep -Eq '^innodb_log_file_size[[:space:]]+268435456$' /var/lib/pf-stock-wp/versions

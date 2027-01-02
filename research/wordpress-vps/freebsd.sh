@@ -44,6 +44,7 @@ want=$(awk -F '\t' '$1 == "base.txz" { print $2 }' "$DIST/MANIFEST")
 mkdir -p "$JAIL_ROOT"
 tar -xpf "$DIST/base.txz" -C "$JAIL_ROOT"
 cp /etc/resolv.conf "$JAIL_ROOT/etc/resolv.conf"
+chmod 644 "$JAIL_ROOT/etc/resolv.conf"
 mkdir -p "$JAIL_ROOT/usr/local/www"
 chmod 755 "$JAIL_ROOT/usr/local/www"
 
@@ -63,7 +64,12 @@ service jail onestart pfstock
 
 ASSUME_ALWAYS_YES=yes pkg -j pfstock install -y nginx php83 php83-mysqli php83-mbstring \
   php83-curl php83-gd php83-zip php83-xml php83-phar php83-opcache \
+  php83-ctype php83-dom php83-fileinfo php83-filter php83-iconv \
+  php83-posix php83-session php83-simplexml php83-tokenizer \
+  php83-xmlreader php83-xmlwriter php83-sodium \
   mariadb114-server mariadb114-client python311 unzip
+jexec -U www pfstock /bin/sh -c 'test -r /etc/resolv.conf'
+jexec -U www pfstock /usr/bin/getent hosts api.wordpress.org >/dev/null
 
 # WORKLOAD_INSTALL
 
@@ -203,6 +209,8 @@ jexec pfstock /usr/local/bin/php -v >"$STATE/php-version.txt"
   jexec pfstock /usr/local/bin/php -i | grep -E '^(memory_limit|opcache.enable|opcache.memory_consumption|opcache.max_accelerated_files) =>'
   jexec pfstock /usr/local/bin/mariadb -u root -N \
     -e "SHOW VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size', 'innodb_log_file_size', 'max_connections')"
+  printf '\n== php -m ==\n'
+  jexec pfstock /usr/local/bin/php -m
 } >"$STATE/versions"
 grep -Eq '^innodb_buffer_pool_size[[:space:]]+1073741824$' "$STATE/versions"
 grep -Eq '^innodb_log_file_size[[:space:]]+268435456$' "$STATE/versions"

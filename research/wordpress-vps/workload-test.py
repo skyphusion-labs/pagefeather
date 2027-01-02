@@ -43,6 +43,21 @@ class BootRenderTest(unittest.TestCase):
         )
         self.assertIsNotNone(match)
         self.assertEqual(base64.b64decode(match.group(1)), SCRIPT.read_bytes())
+        packages = re.search(r"pkg -j pfstock install -y (.*?)\n\n", boot, re.S)
+        self.assertIsNotNone(packages)
+        installed = set(re.findall(r"php83-[a-z0-9]+", packages.group(1)))
+        required = {
+            "php83-ctype", "php83-dom", "php83-fileinfo", "php83-filter",
+            "php83-iconv", "php83-posix", "php83-session", "php83-simplexml",
+            "php83-tokenizer", "php83-xmlreader", "php83-xmlwriter",
+            "php83-sodium",
+        }
+        self.assertFalse(required - installed, required - installed)
+        self.assertIn('chmod 644 "$JAIL_ROOT/etc/resolv.conf"', boot)
+        self.assertIn("jexec -U www pfstock /bin/sh -c 'test -r /etc/resolv.conf'", boot)
+        self.assertIn("jexec -U www pfstock /usr/bin/getent hosts api.wordpress.org", boot)
+        self.assertIn("jexec pfstock /usr/local/bin/php -m", boot)
+        self.assertIn("docker compose exec -T php php -m", (ROOT / "linux.sh").read_text())
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

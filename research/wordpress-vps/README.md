@@ -14,7 +14,9 @@ patch versions can differ; each bootstrap writes them to
 `/var/db/pf-stock-wp/versions` on FreeBSD or `/var/lib/pf-stock-wp/versions` on
 Linux. The Linux images use fixed `linux/amd64` manifest digests, resolved from
 Docker Hub on 2027-01-02. The files also record effective PHP memory and
-OPcache settings. This is a site setup trial, not a controlled benchmark.
+OPcache settings and the `php -m` module list. Compare the lists and name any
+difference in the run report. This is a site setup trial, not a controlled
+benchmark.
 
 ## Performance profile
 
