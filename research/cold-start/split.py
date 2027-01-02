@@ -79,7 +79,7 @@ def save_logs(setup, rows, to, pick=project):
 def joiner(logs):
     """Lookups by id: one invocation, the perf line, ran more than once, lost to a reset. An invocation is found through the request id of the line that names the id."""
     inv, marks, perf = collections.defaultdict(list), collections.defaultdict(lambda: collections.defaultdict(set)), collections.defaultdict(list)
-    reset, runs = set(), collections.Counter()
+    reset, runs, home = set(), collections.Counter(), collections.defaultdict(set)
     for e in logs:
         if e.get('inv'):
             inv[e.get('rid'), e.get('model')].append(e)
@@ -90,10 +90,11 @@ def joiner(logs):
             reset.add(e['line']['id'])
         else:
             perf[e['line']['id']].append(e['line'])
+            home[e['line']['id']].add(e.get('rid'))
 
     def one(rid, place):
         keys = marks[rid][place] if rid in marks else set()
-        if len(keys) != 1:
+        if len(keys) != 1 or (place == 'object' and home[rid] - keys):  # the perf line in another invocation: the CPU is in two parts (#5346)
             return None
         got = inv.get((next(iter(keys)), MODEL[place]), [])
         ok = len(got) == 1 and all(isinstance(got[0].get(k), (int, float)) for k in ('cpu', 'wall'))

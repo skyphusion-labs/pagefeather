@@ -26,7 +26,7 @@ def run_of(approach='b', kinds=('new',), cold=4, warm=5, purpose='result', slow=
                 if approach == 'b':
                     logs += [dict(rid='o' + rid, model='durableObject', line=dict(m='cold', id=rid, at='object')),
                              dict(rid='o' + rid, model='durableObject', inv=1, cpu=v['cpu'], wall=v['inner'])]
-                logs.append(dict(rid='p', line=dict(m='perf', id=rid, dbMs=v['db'] if approach == 'a' else 0)))
+                logs.append(dict(rid=('o' if approach == 'b' else 'g') + rid, line=dict(m='perf', id=rid, dbMs=v['db'] if approach == 'a' else 0)))
     rows.append(dict(t='end', complete=True))
     return rows, logs
 
@@ -55,6 +55,14 @@ class Split(unittest.TestCase):
         for e in logs:
             e['rid'] = e['rid'][1:]
         self.assertTrue(S.split(rows, logs)['kinds']['new']['pass'])
+
+    def test_cpu_in_two_invocations(self):
+        rows, logs = run_of()
+        for e in logs:
+            if e.get('line', {}).get('m') == 'perf' and e['line']['id'] == '1-new-0':
+                e['rid'] = 'other'
+        out = S.split(rows, logs)
+        self.assertEqual((out['copies']['1']['kinds']['new']['joined'], out['copies']['2']['kinds']['new']['joined']), (3, 4))
 
     def test_low_share_fails(self):
         out, k, whole = self.kind(over=dict(cpu=900))

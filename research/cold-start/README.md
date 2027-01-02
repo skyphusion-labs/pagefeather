@@ -139,6 +139,7 @@ Checks on the split:
 - Report the explained share with and without part 1, because part 1 is itself a remainder.
 - Report how many requests have a client total below Cloudflare's wall time. That wall time may include work after the response. Do not turn a negative part into 0 without saying so.
 - Both invocations of a b-dosql request must be joined, or the sample is not split.
+- The perf line must be in the same object invocation as the request's first line, or the sample is not joined. In the first trial, 1 of 60 samples had it in another invocation, and the CPU of the first one alone was about half of that of the other samples (#5346).
 
 **Pack wait and the one added timer.** Use the existing fields first. Until the timer exists, pack wait stays in the rest. Add the timer only if the pass rule is missed without it. It is the only timer that may be added. It gives an upper limit, because the engine reads packs ahead and CPU can run while a fetch is open. `rfMs` adds up fetches that overlap. It can be longer than the whole request, so it is never used as a part.
 
@@ -201,25 +202,6 @@ Those requests ran under load, so a quiet site may vary less.
 
 How the pilot sets it: take 20 cold samples of each kind on the front page of one copy. Draw two sets from them at random, 3,000 times, at 36, 72 and 108 samples. Use the smallest size where the two medians differ by more than 10% in at most 5% of the draws. If 108 is not enough, stop and ask the maintainer. The pilot's samples are not used in a result. 20 samples give only a rough view of the spread.
 
-### Copy check before the pilot
-
-**Why.** In the first hosted trial, two identical copies were 24% to 52% apart on the WordPress pages, always in the same direction (#5346). More samples do not make a difference smaller when it belongs to the copy. The pilot uses one copy, so it cannot see it. This check comes before the pilot. It does not change the noise limit. The maintainer decides what follows from it.
-
-**Questions.** How far apart are identical copies? Does the same copy stay slow some hours later?
-
-**Method.** Six copies of cell 1 (b-dosql, plain WordPress), from one build, with the same settings. Front page only. Two rounds, at least 4 hours apart, on the same sites. Each round is six runs of `runner.mjs` with `--purpose trial`, on these pairs in this order: 1-2, 3-4, 5-6, 1-4, 3-6, 5-2. So each copy is in two runs, with two different partners and at two different times. One request at a time.
-
-**Sample.** In each round, 6 new-isolate, 6 quiet-object and 6 warm samples per copy.
-
-**Reading, decided before the first sample.** `copies.py` does it, for client time and for CPU time:
-
-- The copies differ if random labels spread their mean ranks as much as the real labels do in under 5% of 10,000 draws. The tool also gives the widest difference between two copies, and how many of the 15 pairs are more than 10% apart.
-- A copy keeps its place if the rank correlation of the copy medians between the two rounds is 0.829 or more. That is the 5% limit for six copies, one-sided.
-- There are six numbers per round, so one of them under 5% alone is weak evidence. The CPU time of the two cold kinds is the main one.
-- A run that stops is thrown away and done again one time. If it stops again, the round has no result. A sample that ran twice or does not join its logs is left out and counted. A copy with fewer than 5 samples of a kind left gives no result.
-
-**What it cannot show.** The cause. Nothing in the logs names the machine. Six copies give only a rough view of how common a slow copy is. Samples of one copy in one run are close in time, so they are not fully independent, and the 5% figure is too kind. It says nothing about WooCommerce or approach A.
-
 **Pass.** Named parts explain at least 80% of the gap.
 
 **Stop.** Two rounds over the noise limit, or still under 80% after the one added timer.
@@ -227,6 +209,26 @@ How the pilot sets it: take 20 cold samples of each kind on the front page of on
 **On a fail.** Write up what was measured, and drop Experiment 3.
 
 **What it cannot show.** It does not show behaviour under load, other regions, or other database hosts. The database share depends on the host, so each approach A result names its host.
+
+### Copy check before the pilot
+
+**Why.** In the first hosted trial, two identical copies were 24% to 52% apart on the cold WordPress pages, always in the same direction (#5346). More samples do not make a difference smaller when it belongs to the copy. The pilot uses one copy, so it cannot see it. This check comes before the pilot. It does not change the noise limit. The maintainer decides what follows from it.
+
+**Questions.** How far apart are identical copies? Does the same copy stay slow some hours later?
+
+**Method.** Six copies of cell 1 (b-dosql, plain WordPress), from one build, with the same settings. Front page only. Two rounds, at least 4 hours apart, on the same sites. Each round is six runs of `runner.mjs` with `--purpose trial`. Round 1 uses these pairs in this order: 1-2, 3-4, 5-6, 4-1, 6-3, 2-5. Round 2 uses the same pairs in the reverse order. So in each round a copy is in two runs, with two different partners. It is listed first in one of them, because the copy listed first opens the run. In the first trial, copy 1 was always listed first. One request at a time.
+
+**Sample.** In each round, 6 new-isolate, 6 quiet-object and 6 warm samples per copy, 3 in each run.
+
+**Reading, decided before the first sample.** `copies.py` does it, for client time and for CPU time. The CPU time of the two cold kinds is the main number.
+
+- How far apart: the median of each copy and of each of its runs, the widest difference, and how many of the 15 pairs are more than 10% apart.
+- The copies differ if random labels spread the mean ranks of the copies as much as the real labels do in under 5% of 10,000 draws. It uses the median of each run, not each sample, because samples of one run are close in time. It uses the 4 runs of a copy from both rounds. The same number for each round is shown, but two runs per copy are few, so a high number there does not show that the copies are equal.
+- The difference lasts if at least two thirds of the pairs that are more than 10% apart in round 1 are so again in round 2, with the same copy slower. With fewer than 5 such pairs in round 1 there is no answer. One slow copy alone makes 5 pairs.
+- The rank correlation of the copy medians between the rounds is shown, but it decides nothing. Copies of equal speed have a random order, so it is often low when one slow copy stays slow.
+- A run that stops is thrown away and done again one time, in its place in the order. If it stops again, the round has no result. A sample that ran twice or does not join its logs is left out and counted. A run with fewer than 2 samples of a kind left on a copy gives no result.
+
+**What it cannot show.** The cause. Nothing in the logs names the machine. Six copies give only a rough view of how common a slow copy is. If only one copy is slow in each round, it is the same one by chance in 1 of 6 cases, so "lasts" on 5 pairs is weak. It says nothing about WooCommerce or approach A.
 
 ## Experiment 1b: fewer pack fetches on b-dosql
 
