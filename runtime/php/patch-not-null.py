@@ -189,6 +189,11 @@ METHODS = r"""	/** @var array pagefeather#5300: lower case new name of a column 
 						continue;
 					}
 				}
+				// For a column that is there, the check above refused every NULL in a strict mode and in a unique key.
+				// With no fill, a NULL that came after the check fails the copy.
+				if ( null !== $old && ( $strict || isset( $unique[ $lower ] ) ) ) {
+					continue;
+				}
 				if ( 'INTEGER' === $storage || 'REAL' === $storage ) {
 					$this->pf_fill[ $lower ] = $implicit;
 				} else {

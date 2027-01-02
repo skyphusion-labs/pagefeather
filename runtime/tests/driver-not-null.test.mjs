@@ -283,6 +283,33 @@ for (const mode of ['bunny', 'd1', 'list']) {
 		assert.match(String(answer), /cannot store/, JSON.stringify(answer));
 		assert.ok(o.d.prepare('SELECT v FROM z').all().every((r) => '0' !== String(r.v)));
 	});
+	// [SQL mode, the key of the column, the value of b in the row that comes after the check, null when the copy fails]
+	const LATE = {
+		'strict, a plain column': [STRICT, '', null],
+		'strict, a unique column': [STRICT, ', UNIQUE KEY ub (b)', null],
+		'not strict, a unique column': [LOOSE, ', UNIQUE KEY ub (b)', null],
+		'not strict, a plain column': [LOOSE, '', '0'],
+	};
+	for (const [name, [sqlMode, key, written]] of Object.entries(LATE)) {
+		test(`#5300 ${mode}: a NULL that another request writes after the check: ${name}`, { skip }, async () => {
+			const o = openObject(mode);
+			await run(o, [`CREATE TABLE t (id int NOT NULL, b int, PRIMARY KEY (id)${key})`, 'INSERT INTO t VALUES (1, 7)']);
+			const exec = o.db.exec;
+			let added = 0;
+			o.db.exec = (sql, ...params) => {
+				if (/^\s*INSERT INTO .*_wp_sqlite_tmp/.test(sql) && !added) added = o.d.prepare('INSERT INTO t VALUES (2, NULL)').run().changes;
+				return exec(sql, ...params);
+			};
+			const [, answer] = await run(o, [sqlMode, 'ALTER TABLE t MODIFY b int NOT NULL']);
+			o.db.exec = exec;
+			assert.equal(added, 1, 'the row was added during the statement');
+			const rows = o.d.prepare('SELECT id, b FROM t ORDER BY id').all().map((r) => [String(r.id), null === r.b ? null : String(r.b)]);
+			if (null === written) assert.match(String(answer), /NOT NULL constraint failed/, JSON.stringify(answer));
+			else assert.equal(typeof answer, 'object', String(answer));
+			// With one list, the failure also takes back the row that this test wrote inside it.
+			assert.deepEqual(rows, null === written && 'list' === mode ? [['1', '7']] : [['1', '7'], ['2', written]]);
+		});
+	}
 	test(`#5300 ${mode}: a later INSERT without the new column is as before`, { skip }, async () => {
 		const o = openObject(mode);
 		const a = await run(o, [...Z, LOOSE, 'ALTER TABLE z ADD COLUMN e int NOT NULL', 'INSERT INTO z (id, a) VALUES (8, 8)', 'SELECT e FROM z WHERE id = 8', STRICT, 'INSERT INTO z (id, a) VALUES (9, 9)', 'ALTER TABLE z ADD COLUMN f int']);
