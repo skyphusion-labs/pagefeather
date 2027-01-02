@@ -851,6 +851,38 @@ const OLD = 'CREATE TABLE h (id int PRIMARY KEY, gid int, oid int, CONSTRAINT ho
 const NEW_KEY = 'ALTER TABLE h ADD CONSTRAINT hg FOREIGN KEY (gid) REFERENCES g (id)';
 const OFF = 'SET FOREIGN_KEY_CHECKS = 0';
 
+// An older key on the same columns to the same parent, but to other parent columns. Each: the setup, a row that is bad
+// under the older key only, a row that is bad under the new key only, and the statement.
+const P = [
+	'CREATE TABLE p2 (id int PRIMARY KEY, x int, y int, UNIQUE KEY ux (x), UNIQUE KEY uy (y), UNIQUE KEY uxy (x, y))',
+	'INSERT INTO p2 VALUES (1, 1, 5), (2, 2, 6)',
+];
+const child = (columns, to) => [...P, `CREATE TABLE c2 (id int PRIMARY KEY, a int, b int, CONSTRAINT o FOREIGN KEY (${columns}) REFERENCES p2 (${to}))`];
+const addKey = (columns, to) => `ALTER TABLE c2 ADD CONSTRAINT n FOREIGN KEY (${columns}) REFERENCES p2 (${to})`;
+const SELF = ['CREATE TABLE s2 (id int PRIMARY KEY, x int, y int, UNIQUE KEY uy (y), CONSTRAINT o FOREIGN KEY (x) REFERENCES s2 (id))'];
+const SAME_CHILD = {
+	'an older key to another column': [child('a', 'x'), 'INSERT INTO c2 VALUES (1, 5, NULL)', 'INSERT INTO c2 VALUES (1, 1, NULL)', addKey('a', 'y')],
+	'an older composite key, the columns turned': [child('a, b', 'x, y'), 'INSERT INTO c2 VALUES (1, 5, 1)', 'INSERT INTO c2 VALUES (1, 1, 5)', addKey('b, a', 'x, y')],
+	'an older composite key, the parent columns turned': [child('a, b', 'x, y'), 'INSERT INTO c2 VALUES (1, 5, 1)', 'INSERT INTO c2 VALUES (1, 1, 5)', addKey('a, b', 'y, x')],
+	'an older key to itself': [SELF, 'INSERT INTO s2 VALUES (1, 7, 7)', 'INSERT INTO s2 VALUES (1, 1, 7)', 'ALTER TABLE s2 ADD CONSTRAINT n FOREIGN KEY (x) REFERENCES s2 (y)'],
+	'an older key to itself, the new parent column renamed': [SELF, 'INSERT INTO s2 VALUES (1, 7, 7)', 'INSERT INTO s2 VALUES (1, 1, 7)', 'ALTER TABLE s2 CHANGE y z int, ADD CONSTRAINT n FOREIGN KEY (x) REFERENCES s2 (z)'],
+};
+
+test('Bunny Database: a row with no parent under the new key only, after the first check, gives error 1452', { skip }, async (t) => {
+	for (const [name, [setup, , row, alter]] of Object.entries(SAME_CHILD)) {
+		await t.test(name, async () => {
+			const o = await bunnySite(setup);
+			let old;
+			o.before = () => { unchecked(o, row); old = dump(o); };
+			const r = await bunny(o, [alter]);
+			assert.equal(r.results[0].info?.[1][1], 1452, r.results[0].error);
+			assert.equal(o.batches.length, 1);
+			assert.deepEqual(dump(o), old);
+			o.close();
+		});
+	}
+});
+
 test('Bunny Database: a row with no parent stops the batch only where it stops the statements one by one', { skip }, async (t) => {
 	const cases = {
 		'checks off, a new key, no key points to the table': [[...G, H], 'INSERT INTO h VALUES (1, 99, NULL)', [OFF, NEW_KEY]],
@@ -858,6 +890,7 @@ test('Bunny Database: a row with no parent stops the batch only where it stops t
 		'a later ADD COLUMN': [[...G, OLD], 'INSERT INTO h VALUES (1, NULL, 99)', ['ALTER TABLE h ADD COLUMN w int']],
 		'a good new key, and a row with no parent under an older key': [[...G, OLD], 'INSERT INTO h VALUES (1, 1, 99)', [NEW_KEY]],
 		'the same, on a table that a key points to': [[...G, OLD, HK], 'INSERT INTO h VALUES (1, 1, 99)', [NEW_KEY]],
+		...Object.fromEntries(Object.entries(SAME_CHILD).map(([name, [setup, row, , alter]]) => [name, [setup, row, [alter]]])),
 	};
 	for (const [name, [setup, row, statements]] of Object.entries(cases)) {
 		await t.test(name, async () => {

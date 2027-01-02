@@ -121,26 +121,30 @@ PLAN = """\t/** pagefeather#5264: true when the database runs a list in one tran
 	}
 
 	/**
-	 * The foreign keys that the statement adds: the parent table and the lower case names of the columns. A REFERENCES on
-	 * a column makes no key.
+	 * The foreign keys that the statement adds: the parent table and the lower case names of each pair of a column and a
+	 * parent column. The statement names both as they are after it. A REFERENCES on a column makes no key.
 	 */
 	private function pf_alter_new_keys( WP_Parser_Node $node, string $table ): array {
 		$name = function ( $item ): string {
 			return $this->unquote_sqlite_identifier( $this->translate( $item ) );
 		};
-		$keys = array();
+		$keys  = array();
+		$lower = function ( $item ) use ( $name ): string {
+			return strtolower( $name( $item ) );
+		};
 		foreach ( $node->get_descendant_nodes( 'tableConstraintDef' ) as $def ) {
 			$reference = $def->get_first_descendant_node( 'references' );
 			if ( ! $reference ) {
 				continue;
 			}
-			$columns = array();
-			foreach ( $def->get_descendant_nodes( 'keyPart' ) as $part ) {
-				$columns[] = strtolower( $name( $part->get_first_child_node( 'identifier' ) ) );
+			$targets = $reference->get_first_child_node( 'identifierListWithParentheses' )->get_descendant_nodes( 'identifier' );
+			$pairs   = array();
+			foreach ( $def->get_descendant_nodes( 'keyPart' ) as $i => $part ) {
+				$pairs[] = array( $lower( $part->get_first_child_node( 'identifier' ) ), $lower( $targets[ $i ] ) );
 			}
 			$parts  = $reference->get_first_child_node( 'tableRef' )->get_descendant_nodes( 'identifier' );
 			$parent = $name( end( $parts ) );
-			$keys[] = array( 0 === strcasecmp( $parent, $table ) ? $this->pf_alter_name_after( $node, $table ) : $parent, $columns );
+			$keys[] = array( 0 === strcasecmp( $parent, $table ) ? $this->pf_alter_name_after( $node, $table ) : $parent, $pairs );
 		}
 		return $keys;
 	}
@@ -349,12 +353,13 @@ PLAN = """\t/** pagefeather#5264: true when the database runs a list in one tran
 				$name   = '_wp_sqlite_pf_check';
 				$list[] = array( "CREATE TABLE $name (ok int)", array() );
 				$list[] = array( "CREATE TRIGGER {$name}_stop BEFORE INSERT ON $name WHEN NEW.ok = 0 BEGIN SELECT RAISE(ABORT, 'pf: a row has no parent'); END", array() );
-				foreach ( $new_keys as list( $parent, $columns ) ) {
-					$count  = count( $columns );
-					$marks  = implode( ', ', array_fill( 0, $count, '?' ) );
+				foreach ( $new_keys as list( $parent, $pairs ) ) {
+					// An older key can have the same columns and parent table: each pair must be the same.
+					$count  = count( $pairs );
+					$marks  = implode( ', ', array_fill( 0, $count, '(?, ?)' ) );
 					$list[] = array(
-						"INSERT INTO $name SELECT CASE WHEN EXISTS (SELECT 1 FROM pragma_foreign_key_check(?) AS v WHERE v.fkid IN (SELECT id FROM pragma_foreign_key_list(?) WHERE `table` = ? COLLATE NOCASE GROUP BY id HAVING count(*) = $count AND sum(lower(`from`) IN ($marks)) = $count)) THEN 0 ELSE 1 END",
-						array_merge( array( $name_after, $name_after, $parent ), $columns ),
+						"INSERT INTO $name SELECT CASE WHEN EXISTS (SELECT 1 FROM pragma_foreign_key_check(?) AS v WHERE v.fkid IN (SELECT id FROM pragma_foreign_key_list(?) WHERE `table` = ? COLLATE NOCASE GROUP BY id HAVING count(*) = $count AND sum((lower(`from`), lower(`to`)) IN (VALUES $marks)) = $count)) THEN 0 ELSE 1 END",
+						array_merge( array( $name_after, $name_after, $parent ), ...$pairs ),
 					);
 				}
 				$list[] = array( "DROP TABLE $name", array() );
