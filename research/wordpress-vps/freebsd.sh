@@ -130,7 +130,7 @@ printf 'ADMIN_USER=admin\nADMIN_PASSWORD=%s\n' "$ADMIN_PASSWORD" \
 chmod 600 /root/pf-stock-wp-admin.env
 
 jexec pfstock service mysql-server start
-jexec pfstock mariadb -u root <<SQL
+jexec pfstock /usr/local/bin/mariadb -u root <<SQL
 CREATE DATABASE wordpress CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER 'wp'@'127.0.0.1' IDENTIFIED BY '$DB_PASSWORD';
 CREATE USER 'wp'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
@@ -141,12 +141,12 @@ SQL
 
 jexec pfstock service php-fpm start
 jexec pfstock service nginx start
-jexec pfstock php /root/wp-cli.phar config create \
+jexec pfstock /usr/local/bin/php /root/wp-cli.phar config create \
   --path=/usr/local/www/wordpress --dbname=wordpress --dbuser=wp \
   --dbpass="$DB_PASSWORD" --dbhost=127.0.0.1 --skip-check --allow-root
 chown 80:80 "$JAIL_ROOT/usr/local/www/wordpress/wp-config.php"
 chmod 640 "$JAIL_ROOT/usr/local/www/wordpress/wp-config.php"
-jexec pfstock php /root/wp-cli.phar core install \
+jexec pfstock /usr/local/bin/php /root/wp-cli.phar core install \
   --path=/usr/local/www/wordpress --url=http://localhost:8080 \
   --title='WordPress baseline' --admin_user=admin \
   --admin_password="$ADMIN_PASSWORD" --admin_email=admin@example.invalid \
@@ -155,7 +155,7 @@ jexec pfstock php /root/wp-cli.phar core install \
 fetch -o "$STATE/home.html" http://127.0.0.1:8080/
 grep -q 'WordPress baseline' "$STATE/home.html"
 fetch -o /dev/null http://127.0.0.1:8080/wp-login.php
-jexec pfstock php -v | head -1 >"$STATE/versions"
-jexec pfstock mariadb --version >>"$STATE/versions"
+jexec pfstock /usr/local/bin/php -v | head -1 >"$STATE/versions"
+jexec pfstock /usr/local/bin/mariadb --version >>"$STATE/versions"
 printf 'ready %s\n' "$(date -u +%FT%TZ)" >"$STATE/status"
 touch "$STATE/ready"
