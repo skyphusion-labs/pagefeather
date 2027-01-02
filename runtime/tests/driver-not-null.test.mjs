@@ -14,27 +14,28 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, resettable } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { applyPatches, patchNames } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 php\/(patch-[\w-]+\.py) "[^"]*\/class-wp-mysql-on-sqlite\.php"$/gm)].map((m) => m[1]);
+const patches = patchNames();
 
 let work;
 let driver;
 let without; // the same copy without this patch
 before(() => {
 	if (skip) return;
-	assert.ok(patches.includes('patch-not-null.py'), 'the build applies the patch');
+	assert.ok(patches.includes('not-null'), 'the build applies the patch');
 	work = mkdtempSync(join(tmpdir(), 'not-null-'));
 	driver = join(work, 'patched');
 	without = join(work, 'without');
-	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => p !== 'patch-not-null.py')]]) {
+	for (const [to, list] of [[driver, []], [without, ['not-null']]]) {
 		mkdirSync(to);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', to]).status, 0, 'cp -RL'); // as build.sh does
-		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(to, engineFile)]).status, 0, p);
+		applyPatches(join(to, engineFile), list);
 	}
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });

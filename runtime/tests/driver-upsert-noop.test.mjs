@@ -1,6 +1,6 @@
 // node --test runtime/tests/driver-upsert-noop.test.mjs  (pagefeather#5066; needs the driver checkout build.sh fetches
 // and class-wpdb.php: WPDB=/path, else runtime/build/wordpress).
-// A copy of the pinned driver is patched with php/patch-upsert-noop.py, as build.sh does. driver-upsert-noop.php runs
+// A copy of the pinned driver is patched with php/driver-patches/00060-upsert-noop.py, as build.sh does. driver-upsert-noop.php runs
 // $wpdb on it through D1_PDO; this process runs each statement with index/db-bridge.mjs on node:sqlite.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, sqlStatement } from '../index/db-bridge.mjs';
+import { patchFile } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
@@ -39,7 +40,7 @@ function objectSql() {
 }
 
 function patch(file) {
-	return spawnSync('python3', ['-I', here('../php/patch-upsert-noop.py'), file], { encoding: 'utf8' }).status;
+	return spawnSync('python3', ['-I', patchFile('upsert-noop'), file], { encoding: 'utf8' }).status;
 }
 
 async function run() {

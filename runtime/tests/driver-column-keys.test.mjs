@@ -14,13 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, resettable } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { applyPatches, patchNames } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 php\/(patch-[\w-]+\.py) "[^"]*\/class-wp-mysql-on-sqlite\.php"$/gm)].map((m) => m[1]);
+const patches = patchNames();
 
 let work;
 const drivers = {};
@@ -28,11 +29,11 @@ before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'column-keys-'));
 	// patch-charset.py and patch-unique-keys.py need the text of the patch that the control leaves out, so it leaves them out too.
-	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => !['patch-column-keys.py', 'patch-charset.py', 'patch-unique-keys.py'].includes(p))]]) {
+	for (const [name, list] of [['patched', []], ['without', ['column-keys', 'charset', 'unique-keys']]]) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL'); // as build.sh does
-		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(drivers[name], engineFile)]).status, 0, p);
+		applyPatches(join(drivers[name], engineFile), list);
 	}
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
@@ -542,7 +543,7 @@ test('the control: without the patch, UNIQUE KEY is read as a primary key', { sk
 });
 
 test('build.sh applies the patch, after patch-rename.py', () => {
-	assert.ok(patches.indexOf('patch-column-keys.py') > patches.indexOf('patch-rename.py') && patches.includes('patch-rename.py'), patches.join(' '));
+	assert.ok(patches.indexOf('column-keys') > patches.indexOf('rename') && patches.includes('rename'), patches.join(' '));
 });
 
 // pagefeather#5287: with a column list, the SELECT of CREATE TABLE was ignored and the answer was ok.

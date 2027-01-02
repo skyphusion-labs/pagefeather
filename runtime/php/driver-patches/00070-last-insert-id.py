@@ -6,7 +6,7 @@ import io, os, sys
 
 eng = sys.argv[1]
 s = io.open(eng, encoding="utf-8").read()
-methods = io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver-last-insert-id.php"), encoding="utf-8").read()
+methods = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "driver-last-insert-id.php"), encoding="utf-8").read()
 if methods.count("// BEGIN\n") != 1 or methods.count("// END\n") != 1:
     sys.exit("patch-last-insert-id: driver-last-insert-id.php needs one BEGIN line and one END line")
 methods = methods.split("// BEGIN\n")[1].split("// END\n")[0]

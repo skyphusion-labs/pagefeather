@@ -1,6 +1,6 @@
 // node --test runtime/tests/driver-last-insert-id.test.mjs  (pagefeather#5091; needs the driver checkout build.sh
 // fetches and class-wpdb.php: WPDB=/path, else runtime/build/wordpress).
-// A copy of the pinned driver is patched with php/patch-last-insert-id.py, as build.sh does. driver-last-insert-id.php
+// A copy of the pinned driver is patched with php/driver-patches/00070-last-insert-id.py, as build.sh does. driver-last-insert-id.php
 // runs $wpdb on it through D1_PDO; this process runs each statement with index/db-bridge.mjs on node:sqlite.
 // The values are those of MySQL 8.4 for the same statements.
 import { test } from 'node:test';
@@ -13,6 +13,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, sqlStatement } from '../index/db-bridge.mjs';
+import { applyPatches, patchFile, patchNames } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
@@ -42,11 +43,9 @@ const races = {
 };
 
 // Every patch that build.sh runs on this file, in its order, so two patches that do not fit together fail here.
-const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 (php\/patch-[a-z-]+\.py) "[^"]*\/class-wp-mysql-on-sqlite\.php"$/gm)].map((m) => m[1]);
+const patches = patchNames();
 
-function patch(file, name = 'php/patch-last-insert-id.py') {
-	return spawnSync('python3', ['-I', here('../' + name), file], { encoding: 'utf8' }).status;
-}
+const patch = (file) => spawnSync('python3', ['-I', patchFile('last-insert-id'), file], { encoding: 'utf8' }).status;
 
 async function run() {
 	const content = mkdtempSync(join(tmpdir(), 'last-insert-id-'));
@@ -58,7 +57,7 @@ async function run() {
 		mkdirSync(join(content, 'plugins'));
 		assert.equal(spawnSync('cp', ['-RL', plugin, join(content, 'plugins/sqlite-database-integration')]).status, 0, 'cp -RL');
 		const engine = join(content, driverFile);
-		for (const name of patches) assert.equal(patch(engine, name), 0, name + ' applies to the pinned driver');
+		applyPatches(engine);
 		const patched = readFileSync(engine, 'utf8');
 		assert.notEqual(patch(engine), 0, 'the patch stops when its text is not there (a second run)');
 		assert.equal(readFileSync(engine, 'utf8'), patched, 'and leaves the file alone then');
@@ -103,7 +102,7 @@ async function run() {
 }
 
 test('build.sh runs the patch on the driver it ships', () => {
-	assert.ok(patches.includes('php/patch-last-insert-id.py'), patches.join(', '));
+	assert.ok(patches.includes('last-insert-id'), patches.join(', '));
 });
 
 test('$wpdb on b-dosql: LAST_INSERT_ID() and LAST_INSERT_ID(expr) as MySQL', { skip, timeout: 120000 }, async () => {

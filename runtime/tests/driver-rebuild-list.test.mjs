@@ -1,6 +1,6 @@
 // node --test runtime/tests/driver-rebuild-list.test.mjs  (pagefeather#4863, pagefeather#5149; needs the driver checkout
 // build.sh fetches).
-// A copy of the pinned driver is patched with php/patch-rebuild-list.py, as build.sh does. driver-rebuild-list.php runs
+// A copy of the pinned driver is patched with php/driver-patches/00080-rebuild-list.py, as build.sh does. driver-rebuild-list.php runs
 // it on D1_PDO; this process answers each message with index/php-message.mjs on node:sqlite. The fake storage opens a
 // transaction at the first write and ends it at sync(), as a Durable Object does: SQLite then ignores PRAGMA foreign_keys.
 import { test, before, after } from 'node:test';
@@ -18,13 +18,14 @@ import { lossKindOf, writeLossResponse } from '../write-loss.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { RUN_ENDED_REPLY } from '../index/pure.mjs';
 import { createUndoLog } from '../undo-log.mjs';
+import { patchFile, patchNames } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patch = (file, name = 'patch-rebuild-list') => spawnSync('python3', ['-I', here(`../php/${name}.py`), file], { encoding: 'utf8' }).status;
+const patch = (file, name = 'rebuild-list') => spawnSync('python3', ['-I', patchFile(name), file], { encoding: 'utf8' }).status;
 
 let work;
 const drivers = {};
@@ -209,7 +210,7 @@ const READ_BACK = ['SHOW TABLES', 'SHOW CREATE TABLE p', 'SHOW CREATE TABLE q'];
 const answers = (r) => stable(JSON.stringify(r.results.map((x) => (x.ok ? x.rows : x.error))));
 
 test('build.sh runs the patch on the driver it ships', () => {
-	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-rebuild-list\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+	assert.ok(patchNames().includes('rebuild-list'));
 	assert.match(readFileSync(here('../index/boot.mjs'), 'utf8'), /PHP_IN_DO === 'on' && ctx\.env\.DB_IN_DO === 'on'\) lines\.push\(`define\('JS_SQL_LIST', true\);`\)/);
 });
 
@@ -1163,7 +1164,7 @@ const withCheck = async (statements) => {
 };
 
 test('b-dosql: the build applies the CHECK patch', () => {
-	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-check-rows\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+	assert.ok(patchNames().includes('check-rows'));
 });
 
 for (const [kind, table] of [['named', 'CREATE TABLE a (id int, v int, CONSTRAINT ca CHECK (v > 0))'], ['unnamed', 'CREATE TABLE a (id int, v int CHECK (v > 0))']]) {
@@ -2542,11 +2543,10 @@ const refuse = (pattern) => (sql, real) => {
 	return real();
 };
 
-test('#5245 the build applies the patch last, and the patch stops where its text is not there', () => {
-	const build = readFileSync(here('../build.sh'), 'utf8');
-	assert.match(build, /^python3 php\/patch-leftover-copies\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
-	assert.ok(build.indexOf('python3 php/patch-leftover-copies.py') > build.indexOf('python3 php/patch-fk-index.py'));
-	const other = here('../php/patch-leftover-copies.py');
+test('#5245 the build applies the patch after fk-index, and the patch stops where its text is not there', () => {
+	const names = patchNames();
+	assert.ok(names.indexOf('leftover-copies') > names.indexOf('fk-index') && names.includes('fk-index'), names.join(' '));
+	const other = patchFile('leftover-copies');
 	const r = spawnSync('python3', ['-I', other, other], { encoding: 'utf8' });
 	assert.equal(r.status, 1);
 	assert.match(r.stderr, /anchor not found once/);
@@ -3134,7 +3134,7 @@ const failedResults = (r) => r.results.filter((x) => !x.ok).map((x) => x.error);
 const ids = (o, table) => o.d.prepare(`SELECT id FROM ${table} ORDER BY id`).all().map((r) => r.id);
 
 test('build.sh runs the foreign key checks patch on the driver it ships', () => {
-	assert.match(readFileSync(here('../build.sh'), 'utf8'), /^python3 php\/patch-fk-checks\.py "\$wp\/wp-content\/plugins\/sqlite-database-integration\/wp-includes\/database\/sqlite\/class-wp-mysql-on-sqlite\.php"$/m);
+	assert.ok(patchNames().includes('fk-checks'));
 });
 
 for (const mode of ['list', 'plain']) {

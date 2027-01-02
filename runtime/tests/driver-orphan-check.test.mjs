@@ -14,13 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, resettable } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { applyPatches, patchNames } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 php\/(patch-[\w-]+\.py) "[^"]*\/class-wp-mysql-on-sqlite\.php"$/gm)].map((m) => m[1]);
+const patches = patchNames();
 
 let work;
 let driver;
@@ -28,17 +29,17 @@ let without; // the driver with every patch but this one
 let withoutNotIn; // this patch, with NOT EXISTS for every parent
 before(() => {
 	if (skip) return;
-	assert.ok(patches.includes('patch-orphan-check.py'), 'the build applies the patch');
+	assert.ok(patches.includes('orphan-check'), 'the build applies the patch');
 	work = mkdtempSync(join(tmpdir(), 'orphan-check-'));
 	driver = join(work, 'patched');
 	without = join(work, 'without');
 	withoutNotIn = join(work, 'exists');
-	// patch-charset.py needs the text of the patch that the control leaves out, so the control leaves it out too.
-	// patch-not-null.py adds its check before the check of that patch, so the control leaves it out too.
-	for (const [to, list] of [[driver, patches], [without, patches.filter((p) => !['patch-orphan-check.py', 'patch-charset.py', 'patch-not-null.py'].includes(p))], [withoutNotIn, patches]]) {
+	// The charset patch needs the text of the patch that the control leaves out, so the control leaves it out too.
+	// The not-null patch adds its check before the check of that patch, so the control leaves it out too.
+	for (const [to, list] of [[driver, []], [without, ['orphan-check', 'charset', 'not-null']], [withoutNotIn, []]]) {
 		mkdirSync(to);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', to]).status, 0, 'cp -RL'); // as build.sh does
-		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(to, engineFile)]).status, 0, p);
+		applyPatches(join(to, engineFile), list);
 	}
 	const file = join(withoutNotIn, engineFile);
 	const source = readFileSync(file, 'utf8');

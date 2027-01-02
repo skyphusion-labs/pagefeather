@@ -6,6 +6,7 @@
 # record nothing. Only the record changes here: SQLite still compares all text with NOCASE, so no row is touched.
 #
 # It runs after patch-alter-answers.py. It stops the build when an anchor does not match.
+# after: alter-answers orphan-check
 import os
 import sys
 

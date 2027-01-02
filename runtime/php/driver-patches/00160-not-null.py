@@ -9,6 +9,7 @@
 #
 # It runs after patch-orphan-check.py, whose check must see the values that the rebuild writes. It stops the build when
 # a text it expects is not there. A new driver ref then needs a look here.
+# after: orphan-check
 import io
 import os
 import sys

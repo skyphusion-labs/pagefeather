@@ -1,6 +1,6 @@
 // node --test runtime/tests/driver-temp-table.test.mjs  (pagefeather#5165; needs the driver checkout build.sh fetches
 // and class-wpdb.php: WPDB=/path, else runtime/build/wordpress).
-// A copy of the pinned driver is patched with php/patch-temp-table.py, as build.sh does. driver-temp-table.php runs
+// A copy of the pinned driver is patched with php/driver-patches/00030-temp-table.py, as build.sh does. driver-temp-table.php runs
 // $wpdb and php/real-transactions.php on it through D1_PDO; this process answers each message with
 // index/php-message.mjs on node:sqlite. node:sqlite
 // accepts temporary tables, which the object's SQLite does not: so a CREATE that gets through shows here.
@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { createUndoLog } from '../undo-log.mjs';
+import { patchFile } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
@@ -57,7 +58,7 @@ function workerState(o, frames) {
 	return { runEpoch: 0, dbState, undo: () => undoLog, fault: createFaultState(), stats, ENV: {}, phpLock: { progress() {} }, mailState: {}, noteFailure() {} };
 }
 
-const patch = (file) => spawnSync('python3', ['-I', here('../php/patch-temp-table.py'), file], { encoding: 'utf8' }).status;
+const patch = (file) => spawnSync('python3', ['-I', patchFile('temp-table'), file], { encoding: 'utf8' }).status;
 
 // Each table of the database, temporary ones too, with its schema text and its rows: the catalog is among them.
 function snapshot(d) {

@@ -1,6 +1,6 @@
 <?php
 // php runtime/tests/driver-delete-alias-test.php  (pagefeather#4881; needs the driver checkout build.sh fetches)
-// A copy of the pinned driver is patched with php/patch-delete-alias.py, as build.sh does, and each form of a
+// A copy of the pinned driver is patched with php/driver-patches/00050-delete-alias.py, as build.sh does, and each form of a
 // multi-table DELETE runs on it: the rows that match go, the others stay.
 $b2   = dirname( __DIR__ );
 $from = $b2 . '/build/cache/sqlite-database-integration/packages/mysql-on-sqlite/src';
@@ -14,7 +14,7 @@ function check( $label, $got, $want ) {
 }
 function run_patch( $file ) {
 	global $b2;
-	exec( 'python3 -I ' . escapeshellarg( $b2 . '/php/patch-delete-alias.py' ) . ' ' . escapeshellarg( $file ) . ' 2>&1', $out, $code );
+	exec( 'python3 -I ' . escapeshellarg( $b2 . '/php/driver-patches/00050-delete-alias.py' ) . ' ' . escapeshellarg( $file ) . ' 2>&1', $out, $code );
 	return $code;
 }
 
@@ -35,7 +35,7 @@ check( 'the patch applies to the pinned driver', run_patch( $engine ), 0 );
 $patched = file_get_contents( $engine );
 check( 'the patch stops when its text is not there (a second run)', 0 !== run_patch( $engine ), true );
 check( 'and leaves the file alone then', file_get_contents( $engine ), $patched );
-check( 'build.sh runs the patch on the driver it ships', 1, preg_match( '~^python3 php/patch-delete-alias\.py "\$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite\.php"$~m', file_get_contents( $b2 . '/build.sh' ) ) );
+check( 'build.sh runs the patch on the driver it ships', 1, preg_match( '~^python3 -I php/apply-driver-patches\.py ~m', file_get_contents( $b2 . '/build.sh' ) ) );
 
 require $tmp . '/load.php';
 

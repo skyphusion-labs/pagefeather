@@ -637,7 +637,7 @@ jobs:
       - name: Dialect tests
         run: php runtime/tests/dialect-test.php
       - name: SQLite driver, DELETE with an alias and a JOIN (pagefeather#4881)
-        # php/patch-delete-alias.py on a copy of the pinned driver: each form deletes the matching rows only.
+        # php/driver-patches/00050-delete-alias.py on a copy of the pinned driver: each form deletes the matching rows only.
         run: php runtime/tests/driver-delete-alias-test.php
       - name: The browser installer is refused, and the operator's install is not
         # The real php/wp-config.php on PHP's built-in server. A copy with the gate cut out must RUN the installer.
@@ -1190,6 +1190,9 @@ jobs:
       - name: SQLite driver, a query in a destructor does not change the statement being parsed (pagefeather#5202)
         # The pinned driver with and without the patch, on PDO SQLite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-parser-per-parse.test.mjs
+      - name: SQLite driver, the patches run in the order of their numbers (pagefeather#5277)
+        # The runner of build.sh on made patch folders.
+        run: node --test $NODE_TEST_LIMIT runtime/tests/driver-patches.test.mjs
       - name: SQLite driver, ALTER TABLE actions that did nothing answer as MySQL (pagefeather#5188)
         # Every build.sh driver patch, D1_PDO, php-message.mjs and db-bridge.mjs on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-alter-answers.test.mjs

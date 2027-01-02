@@ -13,14 +13,15 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, resettable } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { applyPatches, patchFile, patchNames } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 php\/(patch-[\w-]+\.py) "[^"]*\/class-wp-mysql-on-sqlite\.php"$/gm)].map((m) => m[1]);
-const apply = (file) => spawnSync('python3', ['-I', here('../php/patch-alter-answers.py'), file], { encoding: 'utf8' });
+const patches = patchNames();
+const apply = (file) => spawnSync('python3', ['-I', patchFile('alter-answers'), file], { encoding: 'utf8' });
 
 let work;
 let driver;
@@ -30,7 +31,7 @@ before(() => {
 	driver = join(work, 'driver');
 	mkdirSync(driver);
 	assert.equal(spawnSync('cp', ['-RL', plugin + '/.', driver]).status, 0, 'cp -RL'); // as build.sh does
-	for (const p of patches) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(driver, engineFile)]).status, 0, p);
+	applyPatches(join(driver, engineFile));
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
@@ -207,11 +208,11 @@ const RENAMED = [
 const row = (r) => r.map((v) => v ?? '-').join(' ');
 
 test('build.sh runs the patch after patch-rename.py, whose pf_rename_name it calls', () => {
-	assert.ok(patches.includes('patch-rename.py') && patches.indexOf('patch-alter-answers.py') > patches.indexOf('patch-rename.py'), patches.join(' '));
+	assert.ok(patches.includes('rename') && patches.indexOf('alter-answers') > patches.indexOf('rename'), patches.join(' '));
 });
 
 test('build.sh runs the charset patch after the patch that it must follow', () => {
-	assert.ok(patches.includes('patch-alter-answers.py') && patches.indexOf('patch-charset.py') > patches.indexOf('patch-alter-answers.py'), patches.join(' '));
+	assert.ok(patches.includes('alter-answers') && patches.indexOf('charset') > patches.indexOf('alter-answers'), patches.join(' '));
 });
 
 test('the patch stops when its line is not there', () => {
@@ -409,7 +410,7 @@ test('the charset patch stops when its line is not there', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'charset-stop-'));
 	try {
 		for (const f of ['class-wp-mysql-on-sqlite.php', 'class-wp-sqlite-information-schema-builder.php']) writeFileSync(join(dir, f), '<?php\n');
-		const got = spawnSync('python3', ['-I', here('../php/patch-charset.py'), join(dir, 'class-wp-mysql-on-sqlite.php')], { encoding: 'utf8' });
+		const got = spawnSync('python3', ['-I', patchFile('charset'), join(dir, 'class-wp-mysql-on-sqlite.php')], { encoding: 'utf8' });
 		assert.notEqual(got.status, 0);
 		assert.match(got.stderr, /patch-charset: expected 1 of/);
 		assert.equal(readFileSync(join(dir, 'class-wp-mysql-on-sqlite.php'), 'utf8'), '<?php\n');

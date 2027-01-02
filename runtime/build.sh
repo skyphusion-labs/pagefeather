@@ -144,63 +144,9 @@ s, n = re.subn(r"\$translator = new WP_MySQL_On_SQLite\(.*?\);\s*\$translator->s
 assert n == 1, "install-functions.php patch did not apply"
 open(p, "w").write(s)
 PY
-# AST translation cache (issue #173): patch the fetched engine so repeated
-# identical queries within a request skip lex+parse (the ~46%-of-checkout-PHP
-# cost). translate and result assembly stay on the normal path; the AST is
-# read-only after parse, so it is reused without cloning. x-ast-cache header
-# via php/ast-cache-stats.php; off per request with x-ast-cache-off (wp-config).
-python3 php/patch-ast-cache.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5202: a new parser for each parse; a query() in a destructor changed the statement being parsed.
-python3 php/patch-parser-per-parse.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5165: a temporary table is refused with a clear error before the driver writes anything.
-python3 php/patch-temp-table.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5287: CREATE TABLE ... SELECT with a column list is refused.
-python3 php/patch-create-select.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#4881: DELETE x FROM t AS x JOIN ... fails in the pinned driver.
-python3 php/patch-delete-alias.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# #5066: an upsert that changes nothing answers 0 rows and no insert id, as MySQL does.
-python3 php/patch-upsert-noop.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5091: LAST_INSERT_ID() and the upsert and counter forms of LAST_INSERT_ID(expr).
-python3 php/patch-last-insert-id.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#4863: a table rebuild goes to the object as one list.
-python3 php/patch-rebuild-list.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# #5169: DROP TABLE takes the CHECK rows of the catalog with it, and DROP CHECK stays in its table.
-python3 php/patch-check-rows.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5192: ALTER TABLE ... FIRST and AFTER move the column.
-python3 php/patch-column-order.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5263: MODIFY and CHANGE keep the Key mark and NOT NULL of a key column.
-python3 php/patch-key-marks.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5189: DROP TABLE of a table with a key on itself.
-python3 php/patch-drop-self-ref.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5188: ALTER TABLE ... RENAME, RENAME TABLE and RENAME INDEX.
-python3 php/patch-rename.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5236: DROP INDEX of a key that a foreign key needs is refused before the first write.
-python3 php/patch-fk-index.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5246: ADD FOREIGN KEY over a row with no parent is refused before the first write.
-python3 php/patch-orphan-check.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5300: NOT NULL and a new type over rows that are there. After patch-orphan-check.py.
-python3 php/patch-not-null.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5243: UNIQUE KEY, KEY and SERIAL in a column definition.
-python3 php/patch-column-keys.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5188: the ALTER TABLE actions that answered ok and did nothing. It runs after patch-rename.py, whose
-# pf_rename_name it calls.
-python3 php/patch-alter-answers.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5188: the character set and collation of tables and columns. It must come after patch-alter-answers.py.
-python3 php/patch-charset.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5245: what a failed table change leaves behind without the statement list. After the other patches.
-python3 php/patch-leftover-copies.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5253: a change that duplicates a unique key is refused. After patch-column-keys.py.
-python3 php/patch-unique-keys.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5282: a generated column is refused. After the other patches.
-python3 php/patch-generated.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5302: a key finds its column in any letter case. All its texts are texts of the pinned driver.
-python3 php/patch-key-case.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5292: a hex or bit literal as a column DEFAULT. It changes the information schema builder too.
-python3 php/patch-hex-default.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5194: SET FOREIGN_KEY_CHECKS = 0.
-python3 php/patch-fk-checks.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
-# pagefeather#5264: ALTER TABLE goes to D1 as one list. Last: it wraps what the other patches made.
-python3 php/patch-plan.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# The patches of the driver: php/driver-patches/NNNNN-name.py, in the order of the numbers (pagefeather#5277). A new
+# patch takes its issue number as NNNNN, so it adds a file and changes no line here. Rules in the runner.
+python3 -I php/apply-driver-patches.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
 cp php/wp-config.php "$wp/"
 

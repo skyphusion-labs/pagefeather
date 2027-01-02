@@ -10,6 +10,7 @@
 #
 # Apply it after patch-column-keys.py, whose check it uses. It stops the build when a text it expects is not there. A
 # new driver ref then needs a look here.
+# after: column-keys
 import io
 import sys
 

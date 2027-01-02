@@ -1,6 +1,6 @@
 // node --test runtime/tests/driver-parser-per-parse.test.mjs  (pagefeather#5202; needs the driver checkout build.sh
 // fetches). Two copies of the pinned driver: both with the AST cache of build.sh, one also with
-// php/patch-parser-per-parse.py. driver-parser-per-parse.php runs a nested query inside the parse of each statement.
+// php/driver-patches/00020-parser-per-parse.py. driver-parser-per-parse.php runs a nested query inside the parse of each statement.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { patchFile } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
@@ -20,11 +21,11 @@ const results = {};
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'parser-per-parse-'));
-	for (const [name, patches] of [['without', ['patch-ast-cache.py']], ['patched', ['patch-ast-cache.py', 'patch-parser-per-parse.py']]]) {
+	for (const [name, patches] of [['without', ['ast-cache']], ['patched', ['ast-cache', 'parser-per-parse']]]) {
 		const dir = join(work, name);
 		mkdirSync(dir);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', dir]).status, 0, 'cp -RL'); // as build.sh does
-		for (const patch of patches) assert.equal(spawnSync('python3', ['-I', here('../php/' + patch), join(dir, engineFile)]).status, 0, patch);
+		for (const patch of patches) assert.equal(spawnSync('python3', ['-I', patchFile(patch), join(dir, engineFile)]).status, 0, patch);
 		const php = spawnSync('php', [here('driver-parser-per-parse.php'), dir], { encoding: 'utf8' });
 		assert.equal(php.status, 0, php.stdout + php.stderr);
 		results[name] = JSON.parse(php.stdout);

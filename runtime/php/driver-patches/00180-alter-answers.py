@@ -37,6 +37,7 @@
 # It puts a function around execute_alter_table_statement, adds a guard to the DROP case of the column map and to the row
 # id of the rebuild, and changes record_alter_table of the schema builder. It stops the build when one of the texts is not there once. A new driver
 # ref then needs a look here.
+# after: rename
 import os
 import sys
 

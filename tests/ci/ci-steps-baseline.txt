@@ -130,6 +130,7 @@ SQLite driver, a change that repeats a unique key is refused before the first wr
 SQLite driver, ALTER TABLE on D1 runs as one batch (pagefeather#5264)
 SQLite driver, the key marks stay after MODIFY and CHANGE (pagefeather#5263)
 SQLite driver, a query in a destructor does not change the statement being parsed (pagefeather#5202)
+SQLite driver, the patches run in the order of their numbers (pagefeather#5277)
 SQLite driver, ALTER TABLE actions that did nothing answer as MySQL (pagefeather#5188)
 b-dosql rows-only export for a store move, against a real SQLite (#479)
 b-dosql performance headers need the spike token

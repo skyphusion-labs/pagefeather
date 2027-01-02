@@ -14,24 +14,24 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, resettable } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { applyPatches, patchFile } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 php\/(patch-[\w-]+\.py) "[^"]*\/class-wp-mysql-on-sqlite\.php"$/gm)].map((m) => m[1]);
 
 let work;
 const drivers = {};
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'key-marks-'));
-	for (const [name, list] of [['patched', patches], ['without', patches.filter((p) => p !== 'patch-key-marks.py')]]) {
+	for (const [name, list] of [['patched', []], ['without', ['key-marks']]]) {
 		drivers[name] = join(work, name);
 		mkdirSync(drivers[name]);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', drivers[name]]).status, 0, 'cp -RL'); // as build.sh does
-		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(drivers[name], engineFile)]).status, 0, p);
+		applyPatches(join(drivers[name], engineFile), list);
 	}
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
@@ -200,7 +200,7 @@ test('the patch stops when its text is not there', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'key-marks-stop-'));
 	try {
 		writeFileSync(join(dir, 'class-wp-sqlite-information-schema-builder.php'), '<?php\n');
-		const got = spawnSync('python3', ['-I', here('../php/patch-key-marks.py'), join(dir, 'engine.php')], { encoding: 'utf8' });
+		const got = spawnSync('python3', ['-I', patchFile('key-marks'), join(dir, 'engine.php')], { encoding: 'utf8' });
 		assert.notEqual(got.status, 0);
 		assert.match(got.stderr, /patch-key-marks: expected 1 of/);
 		assert.equal(readFileSync(join(dir, 'class-wp-sqlite-information-schema-builder.php'), 'utf8'), '<?php\n');

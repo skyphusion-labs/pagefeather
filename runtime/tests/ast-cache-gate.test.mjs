@@ -1,5 +1,5 @@
 // node --test runtime/tests/ast-cache-gate.test.mjs (hb1202, #1603).
-// The AST cache of the SQL driver (php/patch-ast-cache.py) holds no ASTs on the admin and REST paths, and keeps them on the
+// The AST cache of the SQL driver (php/driver-patches/00010-ast-cache.py) holds no ASTs on the admin and REST paths, and keeps them on the
 // storefront and the Store API. The guard method is taken from the patch text and run on the real engine, one runtime per
 // case (WP_ADMIN is a constant), against the request URIs that matter. Needs npm ci and ./prepare.sh, as heap-reading-proof does.
 import { test } from 'node:test';
@@ -18,7 +18,7 @@ const dir = mkdtempSync(join(tmpdir(), 'astgate-'));
 writeFileSync(join(dir, 'loader.mjs'), readFileSync(join(B2, 'vendor/php_8_3.js')));
 const wasm = new WebAssembly.Module(readFileSync(join(B2, 'vendor/php_8_3.wasm')));
 const loader = await import(join(dir, 'loader.mjs'));
-const patch = readFileSync(join(B2, 'php/patch-ast-cache.py'), 'utf8');
+const patch = readFileSync(join(B2, 'php/driver-patches/00010-ast-cache.py'), 'utf8');
 
 // the PHP text of the guard, from the python string literals of the patch
 function guardSource() {
@@ -79,7 +79,7 @@ ns = {}
 exec(src[src.index('o1 = '):src.index('if s.count(o1)')], ns)
 exec(src[src.index('o2 = '):src.index('if s.count(o2)')], ns)
 print(json.dumps({'o1': ns['o1'], 'o2': ns['o2']}))`;
-const lit = JSON.parse(execFileSync('python3', ['-I', '-c', PYX, join(B2, 'php/patch-ast-cache.py')]).toString());
+const lit = JSON.parse(execFileSync('python3', ['-I', '-c', PYX, join(B2, 'php/driver-patches/00010-ast-cache.py')]).toString());
 function engineFile(tag, patchText) {
 	const eng = join(dir, `engine-${tag}.php`), pp = join(dir, `patch-${tag}.py`);
 	writeFileSync(eng, `<?php

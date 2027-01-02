@@ -15,13 +15,13 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbState, createFaultState, resettable } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
+import { applyPatches } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
 const skip = existsSync(plugin) ? false : 'no driver checkout (run build.sh)';
 if (skip && process.env.REQUIRE_REAL_DRIVER === '1') throw new Error('not there: ' + plugin);
 const engineFile = 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php';
-const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 php\/(patch-[\w-]+\.py) "[^"]*\/class-wp-mysql-on-sqlite\.php"$/gm)].map((m) => m[1]);
 
 let work;
 let driver;
@@ -33,12 +33,12 @@ before(() => {
 		const dir = join(work, name);
 		mkdirSync(dir);
 		assert.equal(spawnSync('cp', ['-RL', plugin + '/.', dir]).status, 0, 'cp -RL'); // as build.sh does
-		for (const p of list) assert.equal(spawnSync('python3', ['-I', here('../php/' + p), join(dir, engineFile)]).status, 0, p);
+		applyPatches(join(dir, engineFile), list);
 		return dir;
 	};
-	driver = make('patched', patches);
-	// patch-not-null.py refuses a NULL that the older driver took, so the older driver is without it too.
-	older = make('older', patches.filter((p) => p !== 'patch-unique-keys.py' && p !== 'patch-not-null.py'));
+	driver = make('patched', []);
+	// The not-null patch refuses a NULL that the older driver took, so the older driver is without it too.
+	older = make('older', ['unique-keys', 'not-null']);
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 

@@ -16,6 +16,7 @@ import { createDbState, createFaultState } from '../index/db-bridge.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
 import { connectBunnyHttpSql } from '../deno/http-sql.mjs';
 import { sqlBatchDefine } from '../sql-batch-wiring.mjs';
+import { applyPatches } from './driver-patches.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const plugin = here('../build/cache/sqlite-database-integration/packages/plugin-sqlite-database-integration');
@@ -30,12 +31,7 @@ before(() => {
 	driver = join(work, 'driver');
 	mkdirSync(driver);
 	assert.equal(spawnSync('cp', ['-RL', plugin + '/.', driver]).status, 0, 'cp -RL'); // as build.sh: wp-includes/database is a link
-	const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3 php\/(patch-[a-z0-9-]+\.py) "\$wp\/wp-content\/plugins\/sqlite-database-integration\/([^"]+)"$/gm)];
-	assert.ok(patches.some(([, name]) => name === 'patch-plan.py'), 'build.sh applies patch-plan.py');
-	for (const [, name, file] of patches) {
-		const run = spawnSync('python3', ['-I', here('../php/' + name), join(driver, file)], { encoding: 'utf8' });
-		assert.equal(run.status, 0, name + ': ' + run.stderr);
-	}
+	applyPatches(join(driver, 'wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php'));
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
