@@ -3,7 +3,7 @@
 
     python3 -B split.py logs  --setup setup.json --run run.jsonl --out logs.jsonl   (CF_OBS_READ_TOKEN, CLOUDFLARE_ACCOUNT_ID)
     python3 -B split.py split --run one.jsonl --logs one-logs.jsonl --run two.jsonl --logs two-logs.jsonl    files only
-    python3 -B split.py pilot --run one.jsonl --run two.jsonl                       files only
+    python3 -B split.py pilot --run one.jsonl --logs one-logs.jsonl --run two.jsonl --logs two-logs.jsonl    files only
 
 A result and a pilot are two sittings of the same two copies, so they take two runs. A trial takes one.
 
@@ -181,12 +181,16 @@ def sittings(runs, purpose):
     if len(heads) != want:
         raise SystemExit('refused: a %s is %d sitting(s), not %d' % (first['purpose'], want, len(heads)))
     for h in heads[1:]:
+        if h['run'] == first['run']:
+            raise SystemExit('refused: the same run is given two times')
         unlike = [k for k in ('purpose', 'cell', 'page', 'cold', 'warm', 'kinds', 'settings', 'same') if h.get(k) != first.get(k)]
         if unlike:
             raise SystemExit('refused: the sittings differ in %s' % ', '.join(unlike))
         if h['copies'] != first['copies'][::-1]:
             raise SystemExit('refused: the second sitting does not have the same copies in the reverse order')
-        if h['run'] == first['run'] or h['at'] - first['at'] < APART_MS:
+        if h['at'] < first['at']:
+            raise SystemExit('refused: the sittings are in the wrong order: give the earlier one first')
+        if h['at'] - first['at'] < APART_MS:
             raise SystemExit('refused: the sittings start less than 4 hours apart')
     if want == 2 and not all(set(h.get('same') or ()) == set(h['copies']) for h in heads):
         raise SystemExit('refused: a start line has no digest of its sites, so nothing shows that the sittings have the same ones')
@@ -227,7 +231,7 @@ def split(runs):
                                    'notSamples': dict(collections.Counter(r['why'] for r, _ in mine if r.get('why'))), 'kinds': {}}
         split_of = {}
         for kind in kinds:
-            parts, totals, hidden = [], [], 0
+            parts, totals, hidden, share = [], [], 0, []
             for (rows, _), (one, perf_of, twice, _reset) in zip(runs, joins):
                 ok = samples(rows, h, copy, kind)
                 once = [r for r in ok if not twice(r['id'])]
@@ -235,25 +239,28 @@ def split(runs):
                 if not once:
                     raise SystemExit('refused: copy %s has no %s sample that ran once' % (copy, kind))
                 totals.append([r['totalMs'] for r in once])
-                parts += [(r, parts_of(r, h['approach'], one, perf_of)) for r in once]
+                got = [(r, parts_of(r, h['approach'], one, perf_of)) for r in once]
+                share.append((sum(1 for _, p in got if p), len(got)))
+                parts += got
             if hidden:  # Cloudflare ran it again and the answer did not say so: two attempts in one time
                 bad('copy %s, %s: %d samples ran more than once, so they are left out and the page cannot pass' % (copy, kind, hidden))
                 hid.add(kind)
-            n, outer_warm = len(parts), sum(1 for r, _ in parts if kind != 'warm' and r['gateway']['seq'] > 1)
+            outer_warm = sum(1 for r, _ in parts if kind != 'warm' and r['gateway']['seq'] > 1)
             parts = [p for _, p in parts if p]
             med[copy, kind] = st.median(x for t in totals for x in t)
-            k = o['kinds'][kind] = {'clientMs': summary([x for t in totals for x in t]), 'sittingMs': [round(st.median(t), 1) for t in totals], 'joined': len(parts),
+            k = o['kinds'][kind] = {'clientMs': summary([x for t in totals for x in t]), 'sittingMs': [round(st.median(t), 1) for t in totals], 'joined': len(parts), 'joinedPerSitting': [g for g, _ in share],
                                     'belowWall': sum(p['below'] for p in parts), 'cpuMs': summary([p['cpuRaw'] for p in parts]), 'outerWarm': outer_warm}
             if len(totals) == 2:
                 d = differ(*(st.median(t) for t in totals))
                 k.update(difference=round(d, 3), noiseOk=d <= NOISE)
                 if d > NOISE:
                     bad('copy %s, %s: its two sittings differ by %.1f%%' % (copy, kind, 100 * d))
-            if len(parts) >= JOINED * n:
+            low = ['%d of %d' % (g, n) for g, n in share if g < JOINED * n]  # each sitting on its own, so a good one cannot hide a bad one (#5352)
+            if not low:
                 split_of[kind] = parts
             else:
                 k['noSplit'] = 'under 90% joined'
-                bad('copy %s, %s: under 90%% joined (%d of %d)' % (copy, kind, len(parts), n))
+                bad('copy %s, %s: under 90%% joined in a sitting (%s)' % (copy, kind, ', '.join(low)))
         for kind in h['kinds']:
             if kind in split_of and 'warm' in split_of:
                 o['kinds'][kind]['split'] = gap(split_of[kind], split_of['warm'])
@@ -261,14 +268,17 @@ def split(runs):
     each = [out['copies'][c]['kinds'] for c in h['copies']]
     for kind in kinds:
         out['kinds'][kind] = {'copiesApart': round(differ(med[a, kind], med[b, kind]), 3)}  # shown, never a limit: identical copies differ (#5346)
-    noisy = any(c[kind].get('noiseOk') is False for c in each for kind in kinds)  # the page is done again as a whole, so one noisy kind voids them all (#5352)
+    noisy = any(c[kind].get('noiseOk') is False for c in each for kind in kinds)  # the page is done again as a whole, so one bad kind voids them all (#5352)
     if len(runs) == 2:
         out['pageNoiseOk'] = not noisy
-    if noisy:
-        bad('the page is over the noise limit, so no kind of it passes: do the whole page again one time, and stop if this was that time')
+    thin = any('noSplit' in c[kind] for c in each for kind in kinds)
+    broken = any(c[kind].get('split', {}).get('valid') is False for c in each for kind in kinds)
+    void = [w for w, on in (('is over the noise limit', noisy), ('has too few samples joined', thin), ('has a sample that ran twice', hid), ('has a split that is not valid', broken)) if on]
+    if void and h['purpose'] == 'result':
+        bad('the page %s, so no kind of it passes: do the whole page again one time, and stop if this was that time' % ' and '.join(void))
     for kind in h['kinds'] if h['warm'] else []:
         good = lambda c: c[kind].get('noiseOk') and c['warm'].get('noiseOk') and 'split' in c[kind] and c[kind]['split']['valid'] and c[kind]['split']['explained'] >= PASS
-        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and not noisy and all(bool(good(c)) for c in each)
+        out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not void and all(bool(good(c)) for c in each)
     if h['warm']:  # no pass rule applies to the start-only page
         out['pass'] = all(out['kinds'][k]['pass'] for k in h['kinds'])  # the page: every cold kind, on both copies
     if h['purpose'] != 'result':
@@ -278,15 +288,27 @@ def split(runs):
 
 # ---------- pilot ----------
 def pilot(runs, draws=3000, colds=(18, 36, 54), warms=(100, 200, 400), seed=1):
-    """The samples per copy and sitting, and if a copy agrees with itself in two sittings."""
-    heads = sittings(runs, ('pilot',))
-    h = heads[0]
+    """runs: [(rows, logs)], one for each sitting. The samples per copy and sitting, and if a copy agrees with itself in two sittings."""
+    h = sittings([rows for rows, _ in runs], ('pilot',))[0]
+    joins = [joiner(logs) for _, logs in runs]
     if h['page'] != 'front' or h['cold'] != 10 or h['warm'] != 200 or h['cell'] != 1:
         raise SystemExit('refused: a pilot is 10 cold samples of each kind and 200 warm ones per copy and sitting, on the front page of cell 1')
-    rng, out, why = random.Random(seed), {}, []
+    rng, out, why, broken = random.Random(seed), {}, [], []  # why: the answer is no. broken: the measurement is not good enough to judge
     for copy in h['copies']:
         for kind in h['kinds'] + ['warm']:
-            totals = [[r['totalMs'] for r in samples(rows, h, copy, kind)] for rows in runs]
+            totals, hidden = [], 0
+            for (rows, _), (one, perf_of, twice, _reset) in zip(runs, joins):
+                ok = samples(rows, h, copy, kind)
+                once = [r for r in ok if not twice(r['id'])]
+                hidden += len(ok) - len(once)
+                if not once:
+                    raise SystemExit('refused: copy %s has no %s sample that ran once' % (copy, kind))
+                got = sum(1 for r in once if parts_of(r, h['approach'], one, perf_of))
+                if got < JOINED * len(once):  # without its log, nothing shows that a sample ran one time
+                    broken.append('copy %s, %s: under 90%% joined in a sitting (%d of %d)' % (copy, kind, got, len(once)))
+                totals.append([r['totalMs'] for r in once])
+            if hidden:
+                broken.append('copy %s, %s: %d samples ran more than once, so they are left out' % (copy, kind, hidden))
             d = differ(*(st.median(t) for t in totals))
             pool = [x / st.median(t) for t in totals for x in t]  # each sitting around its own median, so that only the spread is left
             over = {n: sum(differ(st.median(rng.choices(pool, k=n)), st.median(rng.choices(pool, k=n))) > NOISE for _ in range(draws)) / draws for n in (warms if kind == 'warm' else colds)}
@@ -296,8 +318,9 @@ def pilot(runs, draws=3000, colds=(18, 36, 54), warms=(100, 200, 400), seed=1):
                 why.append('copy %s, %s: its two sittings differ by %.1f%%' % (copy, kind, 100 * d))
             if size is None:
                 why.append('copy %s, %s: no size is enough' % (copy, kind))
-    most = lambda warm: None if why else max(v['size'] for k, v in out.items() if k.endswith('warm') == warm)
-    return {'kinds': out, 'coldPerSitting': most(False), 'warmPerSitting': most(True), 'why': why, 'next': 'stop and ask the maintainer' if why else 'use these sizes for every page'}
+    step = 'stop and ask the maintainer' if why else 'do the pilot again one time, and stop if this was that time' if broken else 'use these sizes for every page'
+    most = lambda warm: None if why or broken else max(v['size'] for k, v in out.items() if k.endswith('warm') == warm)
+    return {'kinds': out, 'coldPerSitting': most(False), 'warmPerSitting': most(True), 'why': why + broken, 'next': step}
 
 
 def main(argv):
@@ -313,9 +336,9 @@ def main(argv):
         if not a.setup or not a.out or len(runs) != 1:
             ap.error('logs needs --setup, --out and one --run')
         return save_logs(a.setup, runs[0], a.out)
-    if a.cmd == 'split' and len(a.logs) != len(runs):
-        ap.error('split needs one --logs for each --run')
-    print(json.dumps(split(list(zip(runs, map(lines, a.logs)))) if a.cmd == 'split' else pilot(runs), indent=2))
+    if len(a.logs) != len(runs):
+        ap.error('%s needs one --logs for each --run' % a.cmd)
+    print(json.dumps((split if a.cmd == 'split' else pilot)(list(zip(runs, map(lines, a.logs)))), indent=2))
     return 0
 
 

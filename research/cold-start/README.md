@@ -75,13 +75,13 @@ Each one is explained in its own section.
 9. A three-sample trial checks the tools first. A pilot then sizes the run. The numbers of both are thrown away.
 10. A cell that is not finished when its time slot ends is thrown away. Finished cells are kept. One sitting of a page is never split across slots.
 11. Every sample, cold or warm, opens a new connection. If not, connection setup looks like a cost of a cold page.
-12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split.
+12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split. This holds for each copy, kind and sitting on its own, so that a good sitting cannot hide a bad one. A good page can also fail this by chance. With 18 cold samples in each sitting, two that do not join are enough. If 1 sample in 60 does not join, as in the first trial, about 25% of b-dosql pages fail it, and about 2% with 36 cold samples in each sitting. The rate of 1 in 60 comes from one sample, so it is weak. Chance is why such a page is done again one time.
 
 ## Each copy against itself
 
 **Why.** Six identical copies were up to 71% apart on a cold page, and the same copies were slow again 4 hours later ([#5346](../../docs/results/runs/5346-identical-copies.md)). So two copies tell you which copies you got, as much as what you changed.
 
-**Decided 2027-01-02, after the copy check and before any result of an experiment.** The first method compared two unchanged copies with each other, and both had to be within 10%. Identical copies do not pass that at any sample size. The number stays 10%. What is compared changes:
+**Decided 2027-01-02, after the copy check and before any result of an experiment.** The first method compared two unchanged copies with each other, and both had to be within 10%. Most identical copies do not pass that. In round 1 of the copy check, only 1 or 2 of the 15 pairs were within 10% on the cold page, and in round 2 it was 2 to 4. More samples make each median more exact, but they do not take away a real difference between two copies. The number stays 10%. What is compared changes:
 
 - **Sitting** (Experiment 1 and its pilot). One run of a page on both copies, in one slot. Each page has two sittings on the same sites. The second starts at least 4 hours after the first and lists the copies in the reverse order. Nothing is deployed between them, apart from the nonce. The site, the build and the settings must be the same.
 - **Noise limit.** For each page, kind and copy, the medians of the two sittings differ by 10% or less. A copy is never compared with another copy.
@@ -218,23 +218,25 @@ So warm time is the most likely one to go over the limit, and a pilot checks it.
 
 The 5% is for one copy and one kind. A b-dosql page has six of these (two copies, three kinds), so a good page can go over the limit by chance more often: up to 26% if all six are at 5%. That is why a page is done again one time before it stops the cell.
 
+Added 2027-01-02, before the first sitting of the pilot: `split.py pilot` also reads the logs. A sample that ran twice has two attempts in one time, so it is left out. If there is one, or if under 90% of the samples of a copy, kind and sitting join to the log, the tool gives no sizes, and the pilot can be done again one time (see below).
+
 The sizes are per copy and sitting, so a page gets twice as many. They hold for every page, but only the front page was tested. The pilot's samples are not used in a result.
 
 **Pass.** Named parts explain at least 80% of the gap.
 
 **A page that is done again.** Added 2027-01-02, before any result of an experiment ([#5352](https://github.com/skyphusion-labs/pagefeather/issues/5352)).
 
-- One kind over the noise limit on one copy, cold or warm, voids the whole page. No kind of it passes, also not a kind that was within the limit.
+- A page is void when its measurement is not good enough to judge. One of these on one copy is enough, cold or warm: a kind is over the noise limit, a kind has under 90% joined in one sitting, a sample ran twice, or a split is not valid (the parts are over 110% of the gap, or the cold requests are not slower). No kind of a void page passes, also not a kind that was good.
 - The whole page is done again: all kinds, both copies, two new sittings.
 - Only the second try counts. A pass from the first try does not stand, and the two tries are never mixed. The result shows the numbers of both.
-- Being under 80% is not a reason to do the page again. The one exception is the one added timer. It needs new samples, so the whole page is measured again with the timer, in two new sittings, and then only those two count, for every kind.
-- A page has one noise redo in total. A page measured with the timer that is over the limit can use it only if the page did not use it before.
+- Being under 80% is not a reason to do the page again. That is a good measurement with a low answer, and it counts. The one exception is the one added timer. It needs new samples, so the whole page is measured again with the timer, in two new sittings, and then only those two count, for every kind.
+- A page has one redo in total, for all of these reasons together. It needs no new question. A page measured with the timer that is void can use it only if the page did not use it before.
 - `split.py` shows a verdict for each kind, but a page passes only if every cold kind passes on both copies.
-- A page can also fail because a sample ran twice, because the parts are over 110% of the gap, or because too few samples joined. No redo is set for these: stop and ask the maintainer.
+- The pilot can also be done again one time, with two new sittings, if a sample ran twice or under 90% joined. It is not done again if a copy does not agree with itself or if no size is enough. Those are the answers that the pilot is for, so stop and ask the maintainer.
 
 If the better try of each kind could count, chance alone would give more passes.
 
-**Stop.** A page is over the noise limit, is done again one time with two new sittings, and is over it again, in the same kind or another one. Or it is still under 80% after the one added timer.
+**Stop.** A page is void, is done again one time with two new sittings, and is void again, for the same reason and kind or another one. Or it is still under 80% after the one added timer.
 
 **On a fail.** Write up what was measured, and drop Experiment 3.
 
