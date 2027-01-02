@@ -1169,6 +1169,9 @@ jobs:
       - name: SQLite driver, NOT NULL and a new type over rows that are there (pagefeather#5300)
         # The patched driver, D1_PDO and php-message.mjs on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-not-null.test.mjs
+      - name: SQLite driver, a hex or bit literal as a column DEFAULT (pagefeather#5292)
+        # The patched driver, D1_PDO and php-message.mjs on node:sqlite. A skip is a failure here.
+        run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-hex-default.test.mjs
 
       - name: SQLite driver, keys written in a column definition as MySQL reads them (pagefeather#5243)
         # The pinned driver with every patch of build.sh, on node:sqlite. A skip is a failure here.
