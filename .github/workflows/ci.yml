@@ -1179,6 +1179,9 @@ jobs:
       - name: SQLite driver, a change that repeats a unique key is refused before the first write (pagefeather#5253)
         # The pinned driver with every patch of build.sh, on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-duplicate-rows.test.mjs
+      - name: SQLite driver, ALTER TABLE on D1 runs as one batch (pagefeather#5264)
+        # The pinned driver with every patch of build.sh, on a D1 binding made of node:sqlite. A skip is a failure here.
+        run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-plan.test.mjs
       - name: SQLite driver, the key marks stay after MODIFY and CHANGE (pagefeather#5263)
         # The pinned driver with every patch of build.sh, on node:sqlite. A skip is a failure here.
         run: REQUIRE_REAL_DRIVER=1 node --test $NODE_TEST_LIMIT runtime/tests/driver-key-marks.test.mjs
