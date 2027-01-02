@@ -110,7 +110,7 @@ class Split(unittest.TestCase):
 
         def other(**k):
             return lambda runs: runs[1][0][1]['object'].update(k)
-        for why, edit in ((r'is 2 sitting\(s\), not 1', lambda runs: runs.pop()), ('reverse order', start(copies=['1', '2'])), ('4 hours', start(at=S.APART_MS - 1)), ('4 hours', start(run='r0')),
+        for why, edit in ((r'is 2 sitting\(s\), not 1', lambda runs: runs.pop()), ('reverse order', start(copies=['1', '2'])), ('4 hours', start(at=S.APART_MS - 1)), ('same run is given two times', start(run='r0')), ('wrong order', start(at=-S.APART_MS)),
                           ('settings', start(settings={'x': 2})), ('differ in same', start(same={'1': 'd1', '2': 'new'})), ('differ in page', start(page='edit')), ('differ in cell', start(cell=2)), ('warm', start(warm=6)), ('same objects', other(obj='new')), ('same objects', other(build='new'))):
             runs = both()
             edit(runs)
@@ -188,6 +188,15 @@ class Split(unittest.TestCase):
         out, k, whole = self.kind(drop=1)
         self.assertEqual((k['joined'], k['noSplit'], whole['pass']), (6, 'under 90% joined', False))
 
+    def test_each_sitting_must_join_90(self):
+        for lost, ok in ((2, True), (3, False)):  # 18 and 17 of 20 in one sitting, all of them in the other
+            (rows, logs), other = both(cold=20)
+            gone = ['1-new-%d' % i for i in range(lost)]
+            out = S.split([(rows, [e for e in logs if e['rid'][1:] not in gone]), other])
+            k = out['copies']['1']['kinds']['new']
+            self.assertEqual((k['joinedPerSitting'], 'split' in k, out['pass']), ([20 - lost, 20], ok, ok))
+        self.assertIn('under 90% joined in a sitting (17 of 20)', out['problems'][0])
+
     def test_one_missing_invocation_does_not_join(self):
         (rows, logs), other = both()
         logs = [e for e in logs if not (e['rid'] == 'o1-new-0' and e.get('inv'))]
@@ -233,12 +242,11 @@ class Split(unittest.TestCase):
 
 class Pilot(unittest.TestCase):
     def runs(self, cold, warm=(300, 301), later=1.0):
-        out = []
-        for i, f in enumerate((1.0, later)):
-            rows = [dict(t='start', purpose='pilot', cell=1, page='front', cold=10, warm=200, same={'1': 'd1', '2': 'd2'}, kinds=['new'], copies=['2', '1'] if i else ['1', '2'], settings={}, run='r%d' % i, at=i * S.APART_MS)]
-            for copy in '12':
-                rows += [dict(t='req', copy=copy, kind=k, accepted=True, gateway={}, object={'obj': copy, 'build': 'b'}, totalMs=(v[n % len(v)]) * f) for k, v, c in (('new', cold[copy] if isinstance(cold, dict) else cold, 10), ('warm', warm, 200)) for n in range(c)]
-            out.append(rows + [dict(t='end', complete=True)])
+        out = [run_of(purpose='pilot', cold=10, warm=200, sitting=i) for i in (0, 1)]
+        for (rows, _), f in zip(out, (1.0, later)):
+            for r in rows[1:-1]:
+                v = warm if r['kind'] == 'warm' else cold[r['copy']] if isinstance(cold, dict) else cold
+                r['totalMs'] = v[int(r['id'].split('-')[2]) % len(v)] * f
         return out
 
     def test_sizes(self):
@@ -263,20 +271,33 @@ class Pilot(unittest.TestCase):
     def test_refuses_what_is_not_two_sittings(self):
         for why, edit in (('reverse order', dict(copies=['1', '2'])), ('4 hours', dict(at=1)), ('same', dict(same={'1': 'd1', '2': 'x'}))):
             runs = self.runs([1000])
-            runs[1][0].update(edit)
+            runs[1][0][0].update(edit)
             with self.assertRaisesRegex(SystemExit, why):
                 S.pilot(runs)
 
+    def test_a_sample_that_ran_twice_is_left_out_and_stops_it(self):
+        runs = self.runs([1000] * 9 + [9000])
+        runs[1][1].append(dict(rid='again', model='durableObject', line=dict(m='cold', id='2-new-9', at='object')))
+        out = S.pilot(runs)
+        self.assertEqual((out['why'], out['coldPerSitting'], out['next']), (['copy 2, new: 1 samples ran more than once, so they are left out'], None, 'stop and ask the maintainer'))
+
+    def test_a_log_with_too_few_samples_stops_it(self):
+        for lost, why in ((1, []), (2, ['copy 1, new: under 90% joined in a sitting (8 of 10)'])):
+            runs = self.runs([1000 + i for i in range(10)])
+            gone = ['1-new-%d' % i for i in range(lost)]
+            runs[1] = (runs[1][0], [e for e in runs[1][1] if e['rid'][1:] not in gone])
+            self.assertEqual(S.pilot(runs)['why'], why)
+
     def test_refuses_other_sizes(self):
         runs = self.runs([1000])
-        runs[1].pop(1)
+        runs[1][0].pop(1)
         with self.assertRaises(SystemExit):
             S.pilot(runs)
         runs = self.runs([1000])
         for edit in (dict(cold=9), dict(warm=100), dict(page='edit'), dict(cell=3)):
             runs = self.runs([1000])
-            for r in runs:
-                r[0].update(edit)
+            for rows, _ in runs:
+                rows[0].update(edit)
             with self.assertRaisesRegex(SystemExit, 'a pilot is 10 cold'):
                 S.pilot(runs)
 

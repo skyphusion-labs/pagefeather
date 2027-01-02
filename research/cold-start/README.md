@@ -75,13 +75,13 @@ Each one is explained in its own section.
 9. A three-sample trial checks the tools first. A pilot then sizes the run. The numbers of both are thrown away.
 10. A cell that is not finished when its time slot ends is thrown away. Finished cells are kept. One sitting of a page is never split across slots.
 11. Every sample, cold or warm, opens a new connection. If not, connection setup looks like a cost of a cold page.
-12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split.
+12. Each cell reports how many samples joined to Cloudflare's log. An earlier run with `wrangler tail` joined 121 of 180. Samples that do not join stay in the client times. Under 90% joined, the cell has no split. This holds for each copy, kind and sitting on its own, so that a good sitting cannot hide a bad one.
 
 ## Each copy against itself
 
 **Why.** Six identical copies were up to 71% apart on a cold page, and the same copies were slow again 4 hours later ([#5346](../../docs/results/runs/5346-identical-copies.md)). So two copies tell you which copies you got, as much as what you changed.
 
-**Decided 2027-01-02, after the copy check and before any result of an experiment.** The first method compared two unchanged copies with each other, and both had to be within 10%. Identical copies do not pass that at any sample size. The number stays 10%. What is compared changes:
+**Decided 2027-01-02, after the copy check and before any result of an experiment.** The first method compared two unchanged copies with each other, and both had to be within 10%. Most identical copies do not pass that. In round 1 of the copy check, only 1 or 2 of the 15 pairs were within 10% on the cold page, and in round 2 it was 2 to 4. More samples make each median more exact, but they do not take away a real difference between two copies. The number stays 10%. What is compared changes:
 
 - **Sitting** (Experiment 1 and its pilot). One run of a page on both copies, in one slot. Each page has two sittings on the same sites. The second starts at least 4 hours after the first and lists the copies in the reverse order. Nothing is deployed between them, apart from the nonce. The site, the build and the settings must be the same.
 - **Noise limit.** For each page, kind and copy, the medians of the two sittings differ by 10% or less. A copy is never compared with another copy.
@@ -217,6 +217,8 @@ So warm time is the most likely one to go over the limit, and a pilot checks it.
 - **How many samples?** Divide each sample by the median of its own sitting, so that only the spread is left. Draw two sets at random, 3,000 times, at 18, 36 and 54 cold samples and at 100, 200 and 400 warm ones. Use the smallest size where the two medians differ by more than 10% in at most 5% of the draws, for the copy and kind that needs the most. If the largest size is not enough, stop and ask the maintainer.
 
 The 5% is for one copy and one kind. A b-dosql page has six of these (two copies, three kinds), so a good page can go over the limit by chance more often: up to 26% if all six are at 5%. That is why a page is done again one time before it stops the cell.
+
+Added 2027-01-02, before the first sitting of the pilot: `split.py pilot` also reads the logs. A sample that ran twice has two attempts in one time, so it is left out. If there is one, or if under 90% of the samples of a copy, kind and sitting join to the log, stop and ask the maintainer.
 
 The sizes are per copy and sitting, so a page gets twice as many. They hold for every page, but only the front page was tested. The pilot's samples are not used in a result.
 
