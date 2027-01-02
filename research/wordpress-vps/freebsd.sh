@@ -45,6 +45,7 @@ mkdir -p "$JAIL_ROOT"
 tar -xpf "$DIST/base.txz" -C "$JAIL_ROOT"
 cp /etc/resolv.conf "$JAIL_ROOT/etc/resolv.conf"
 mkdir -p "$JAIL_ROOT/usr/local/www"
+chmod 755 "$JAIL_ROOT/usr/local/www"
 
 cat >/etc/jail.conf <<'JAIL_CONFIG'
 pfstock {
