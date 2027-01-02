@@ -1738,6 +1738,90 @@ for (const mode of ['list', 'plain']) {
 	});
 }
 
+// A column of the final primary key is NOT NULL, also for the unique keys that use it.
+const IN_PK = (type, more) => `id int NOT NULL, a ${type} NOT NULL, ${more}`;
+const PAIR = 'INSERT INTO t VALUES (1, 1), (2, 2)';
+const FINAL_KEY = [
+	['id int NOT NULL, a int NOT NULL, b int NOT NULL, PRIMARY KEY (id, a), UNIQUE KEY k (b, a)', 'INSERT INTO t VALUES (1, 1, 1), (2, 2, 1)', 'DROP a, ADD a int', /1062 Duplicate entry '1-0' for key 'k'/],
+	[IN_PK('int', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), PAIR, 'DROP a, ADD a int', /1062 Duplicate entry '0' for key 'k'/],
+	[IN_PK('varchar(20)', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), PAIR, 'DROP a, ADD a varchar(20)', /1062 Duplicate entry '' for key 'k'/],
+	['a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v)', PAIR, 'DROP a, ADD a int UNIQUE', /1062 Duplicate entry '0' for key 'a'/],
+	['a int NOT NULL, v int NOT NULL, PRIMARY KEY (a, v)', PAIR, 'DROP a, ADD a int, ADD UNIQUE z (a)', /1062 Duplicate entry '0' for key 'z'/],
+	['id int NOT NULL, a int, UNIQUE KEY k (a)', PAIR, 'DROP a, ADD a int, ADD PRIMARY KEY (id, a)', /1062 Duplicate entry '0' for key 'k'/],
+	['b int NOT NULL, a int NOT NULL, PRIMARY KEY (a), UNIQUE KEY k (a)', PAIR, 'DROP PRIMARY KEY, DROP a, ADD a int, ADD PRIMARY KEY (b, a)', /1062 Duplicate entry '0' for key 'k'/],
+	// An old fault of main: the new column x is no column of the statement's DROP, so the text has no value.
+	['id int NOT NULL, PRIMARY KEY (id)', 'INSERT INTO t VALUES (1), (2)', 'ADD x int, DROP PRIMARY KEY, ADD PRIMARY KEY (id, x), ADD UNIQUE KEY u (x)', /1062 Duplicate entry '' for key 'u'/],
+	[IN_PK('int', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), 'INSERT INTO t VALUES (1, 1)', 'DROP a, ADD a int', { k: ['a'], PRIMARY: ['id', 'a'] }],
+	[IN_PK('int', 'PRIMARY KEY (id, a), UNIQUE KEY k (a)'), PAIR, 'DROP PRIMARY KEY, DROP a, ADD a int', { k: ['a'] }],
+];
+for (const mode of ['list', 'plain']) {
+	test(`#5311: a unique key sees a column of the final primary key as NOT NULL (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [table, rows, actions, want] of FINAL_KEY) {
+			const o = await checked(mode, [`CREATE TABLE t (${table})`, rows]);
+			const before = whole(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t ${actions}`]);
+			if (want instanceof RegExp) {
+				assert.match(String(a), want, `${table}: ${actions}`);
+				assert.deepEqual(whole(o), before, `${table}: ${actions}`);
+				continue;
+			}
+			ok([a]);
+			assert.deepEqual(await keysOfT(mode, o), want, `${table}: ${actions}`);
+		}
+	});
+}
+
+// [primary key, rows, default, true when one write for each statement refuses it with 1235]
+const KEPT_PRIMARY = [
+	['a', '(1, 10), (2, 20)', '(1+1)', true],
+	['a, v', '(1, 10), (2, 10)', '(1+1)', true],
+	['a', '(1, 10)', '(NULL)', true],
+	['a, v', '(1, 10), (2, 20)', '(NULL)', true],
+	['a', '', '(1+1)', false],
+	['a', '', '(NULL)', false],
+	['a', '(1, 10)', '(1+1)', false],
+	['a, v', '(1, 10), (2, 20)', '(1+1)', false],
+];
+for (const mode of ['list', 'plain']) {
+	test(`#5311: an expression default in the kept primary key leaves nothing behind (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const [key, rows, value, refused] of KEPT_PRIMARY) {
+			const what = `PRIMARY KEY (${key}), rows ${rows}, DEFAULT ${value}`;
+			const o = await checked(mode, [`CREATE TABLE t (a int NOT NULL, v int NOT NULL, PRIMARY KEY (${key}))`, ...(rows ? [`INSERT INTO t VALUES ${rows}`] : [])]);
+			const before = whole(o);
+			const [a] = await run(mode, o, [`ALTER TABLE t DROP a, ADD a int DEFAULT ${value}`]);
+			if (refused) {
+				assert.ok(!Array.isArray(a), what);
+				if (mode === 'plain') assert.match(String(a), /1235 .*expression default/, what);
+				assert.deepEqual(whole(o), before, what);
+			} else {
+				ok([a]);
+			}
+			ok(await run(mode, o, ['INSERT INTO t (a, v) VALUES (77, 77)']));
+		}
+	});
+}
+
+// The native mode keeps nothing from one run() to the next, so each case is one run.
+test('#5311 native: the final primary key and the kept one are checked too', { skip, timeout: 600000 }, async () => {
+	const all = 'SELECT * FROM t';
+	const index = 'SHOW INDEX FROM t';
+	const cases = [
+		...FINAL_KEY.map(([table, rows, actions, want]) => [table, rows, actions, want]),
+		...KEPT_PRIMARY.map(([key, rows, value, refused]) => [`a int NOT NULL, v int NOT NULL, PRIMARY KEY (${key})`, rows && `INSERT INTO t VALUES ${rows}`, `DROP a, ADD a int DEFAULT ${value}`, refused ? false : null]),
+	];
+	for (const [table, rows, actions, want] of cases) {
+		const what = `${table}: ${rows}: ${actions}`;
+		const [, , held, indexes, answer, after, kept] = await run('native', openObject(false), [`CREATE TABLE t (${table})`, rows || all, all, index, `ALTER TABLE t ${actions}`, all, index]);
+		if (want === false || want instanceof RegExp) {
+			assert.ok(!Array.isArray(answer), what);
+			if (want) assert.match(String(answer), want, what);
+			assert.deepEqual([after, kept], [held, indexes], what);
+		} else {
+			ok([answer, after, kept]);
+		}
+	}
+});
+
 test('#5311 native: keys stay on a column that is added again, and 1072 comes before the first write', { skip, timeout: 300000 }, async () => {
 	const show = 'SHOW INDEX FROM t';
 	const answers = await run('native', openObject(false), [...READDED, 'ALTER TABLE t DROP a, ADD a varchar(20)', show, 'ALTER TABLE t ADD KEY (id), DROP COLUMN id', show]);

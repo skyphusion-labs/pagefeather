@@ -983,17 +983,25 @@ test('DROP COLUMN with ADD COLUMN of the same name keeps the keys, in one batch 
 	}
 });
 
-test('an expression default under a kept unique key leaves nothing behind, in one batch and one by one', { skip }, async () => {
-	const extra = ['CREATE TABLE r (id int NOT NULL, a int, UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 1), (2, 2)'];
-	const sql = 'ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)';
-	for (const [mode, error] of [['batch', /1062|UNIQUE constraint/], ['plain', /1235/]]) {
-		const o = await site(extra);
-		const old = dump(o);
-		const answer = await run(o, [sql], { mode });
-		assert.equal(answer.results[0].ok, false, mode);
-		assert.match(JSON.stringify(answer.results[0]), error, mode);
-		assert.deepEqual(dump(o), old, mode);
-		if (mode === 'batch') assert.deepEqual(o.alone.filter((s) => !/^\s*(SELECT|PRAGMA)\b/i.test(s)), [], 'no write outside the batch');
-		o.close();
+test('a refused DROP with ADD of a key column leaves nothing behind, in one batch and one by one', { skip }, async () => {
+	const unique = ['CREATE TABLE r (id int NOT NULL, a int, UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 1), (2, 2)'];
+	const primary = ['CREATE TABLE r (a int NOT NULL, v int NOT NULL, PRIMARY KEY (a))', 'INSERT INTO r VALUES (1, 10), (2, 20)'];
+	const both = ['CREATE TABLE r (id int NOT NULL, a int NOT NULL, PRIMARY KEY (id, a), UNIQUE KEY u (a))', 'INSERT INTO r VALUES (1, 1), (2, 2)'];
+	const computed = 'ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)';
+	for (const [extra, sql, errors] of [
+		[unique, computed, { batch: /1062|UNIQUE constraint/, plain: /1235/ }],
+		[primary, computed, { batch: /1062|UNIQUE constraint/, plain: /1235/ }],
+		[both, 'ALTER TABLE r DROP a, ADD a int', { batch: /1062/, plain: /1062/ }],
+	]) {
+		for (const [mode, error] of Object.entries(errors)) {
+			const o = await site(extra);
+			const old = dump(o);
+			const answer = await run(o, [sql], { mode });
+			assert.equal(answer.results[0].ok, false, `${mode}: ${extra[0]}`);
+			assert.match(JSON.stringify(answer.results[0]), error, `${mode}: ${extra[0]}`);
+			assert.deepEqual(dump(o), old, `${mode}: ${extra[0]}`);
+			if (mode === 'batch') assert.deepEqual(o.alone.filter((x) => !/^\s*(SELECT|PRAGMA)\b/i.test(x)), [], 'no write outside the batch');
+			o.close();
+		}
 	}
 });
