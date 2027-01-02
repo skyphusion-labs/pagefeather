@@ -6,6 +6,10 @@
 # before the first write and answers MySQL's error 1452. It compares the values that the rebuild writes
 # (pf_written_value of patch-column-keys.py). With foreign_key_checks = 0 nothing is checked, as in MySQL.
 #
+# pagefeather#5289: a new key to a table that is not there is error 1824. A column of a key that the statement makes
+# AUTO_INCREMENT is error 1832, and for a new key over a NULL error 1452: the copy gives that row a number that cannot
+# be read before.
+#
 # It stops the build when a text it expects is not there. A new driver ref then needs a look here.
 import io
 import os
@@ -154,7 +158,23 @@ METHODS = r"""	/**
 			}
 			return "CASE WHEN CAST($value AS NUMERIC) = $value THEN CAST($value AS NUMERIC) ELSE $value END";
 		};
+		// pagefeather#5289: lower case names of the columns that are AUTO_INCREMENT now.
+		$numbers = array();
+		if ( $defs ) {
+			$numbers = array_flip(
+				$this->execute_sqlite_query(
+					'SELECT LOWER(column_name) FROM ' . $this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'columns' ) )
+						. " WHERE table_schema = ? AND table_name = ? COLLATE NOCASE AND extra LIKE '%auto_increment%'",
+					array( WP_SQLite_Information_Schema_Builder::SAVED_DATABASE_NAME, $table )
+				)->fetchAll( PDO::FETCH_COLUMN )
+			);
+		}
 		foreach ( $keys as list( $constraint, $child, $from, $parent, $to, $old_key ) ) {
+			if ( ! $old_key && 0 !== strcasecmp( $parent, $table )
+				&& false === $this->execute_sqlite_query( "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", array( $parent ) )->fetchColumn() ) {
+				$message = "Failed to open the referenced table '$parent'";
+				throw $this->new_driver_exception( "SQLSTATE[HY000]: General error: 1824 $message", 'HY000', null, array( 'HY000', 1824, $message ) );
+			}
 			if ( count( $from ) !== count( $to ) || ! $from ) {
 				continue;
 			}
@@ -216,6 +236,27 @@ METHODS = r"""	/**
 					$had_same[] = "p.pf_q$i = +c.pf_o$i";
 				}
 			}
+			// pagefeather#5289: the columns of the key that the statement makes AUTO_INCREMENT.
+			$numbered = array();
+			$others   = array();
+			foreach ( $mine ? $from : array() as $column ) {
+				$lower = strtolower( $column );
+				$old   = $before[ $lower ] ?? null;
+				if ( null === $old ) {
+					continue;
+				}
+				$definition = $defs[ $lower ][0] ?? null;
+				$auto       = $definition && ( $definition->get_first_descendant_token( WP_MySQL_Lexer::AUTO_INCREMENT_SYMBOL ) || $definition->get_first_descendant_token( WP_MySQL_Lexer::SERIAL_SYMBOL ) );
+				if ( $auto && ! isset( $numbers[ strtolower( $old ) ] ) ) {
+					$numbered[ $old ] = $this->quote_sqlite_identifier( $old ) . ' IS NULL';
+				} else {
+					$others[] = $this->quote_sqlite_identifier( $old ) . ' IS NOT NULL';
+				}
+			}
+			if ( $numbered && $old_key ) {
+				$message = "Cannot change column '" . array_key_first( $numbered ) . "': used in a foreign key constraint '$constraint'";
+				throw $this->new_driver_exception( "SQLSTATE[HY000]: General error: 1832 $message", 'HY000', null, array( 'HY000', 1832, $message ) );
+			}
 			$parent_table = $self ? $table : $parent;
 			// With no primary or unique key on just these columns SQLite cannot use the key, and the statement fails by
 			// itself. To look for the rows would take one read of the parent for each row.
@@ -252,6 +293,11 @@ METHODS = r"""	/**
 					$sql .= ' AND NOT (' . implode( ' AND ', $had ) . " AND NOT EXISTS (SELECT 1 FROM $rows_of WHERE " . implode( ' AND ', $had_same ) . '))';
 				}
 				$orphan = false !== $this->execute_sqlite_query( "$sql LIMIT 1" )->fetchColumn();
+				if ( ! $orphan && $numbered ) {
+					// pagefeather#5289: a NULL that gets a number.
+					$null   = implode( ' AND ', array_merge( array( '(' . implode( ' OR ', $numbered ) . ')' ), $others ) );
+					$orphan = false !== $this->execute_sqlite_query( "SELECT 1 FROM $child_table WHERE $null LIMIT 1" )->fetchColumn();
+				}
 			} catch ( PDOException $e ) {
 				// A table or column that is not there: the statement answers for it as before.
 				if ( preg_match( '/no such (table|column)/', $e->getMessage() ) ) {

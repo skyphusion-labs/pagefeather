@@ -730,6 +730,7 @@ for (const mode of ['list', 'plain']) {
 	test(`a CHANGE or a DROP that would move or lose a CHECK or a foreign key is refused (${mode})`, { skip, timeout: 120000 }, async () => {
 		const REUSED = /1235 .*to the name of a dropped column/;
 		const FIRST = /1235 .*drop the CHECK first/;
+		const NEEDED = /1828 Cannot drop column 'd': needed in a foreign key constraint 'f'/; // pagefeather#5289
 		const CHECK = `${base}, CONSTRAINT k CHECK (d > 0))`;
 		const KEY = `${base}, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (id))`;
 		for (const [table, action, answer] of [
@@ -738,9 +739,9 @@ for (const mode of ['list', 'plain']) {
 			[CHECK, 'DROP COLUMN d, CHANGE c d int', FIRST],
 			[CHECK, 'DROP CHECK k, DROP COLUMN d, CHANGE c d int', REUSED],
 			[CHECK, 'DROP CONSTRAINT k, DROP COLUMN d, CHANGE c d int', REUSED],
-			[KEY, 'DROP COLUMN d, CHANGE c d int', REUSED],
+			[KEY, 'DROP COLUMN d, CHANGE c d int', NEEDED],
 			[KEY, 'DROP FOREIGN KEY f, DROP COLUMN d, CHANGE c d int', REUSED],
-			[KEY, 'DROP KEY f, DROP COLUMN d, CHANGE c d int', REUSED],
+			[KEY, 'DROP KEY f, DROP COLUMN d, CHANGE c d int', NEEDED],
 			[`${base}, CONSTRAINT k CHECK (b > 0))`, 'CHANGE b z int', /3959 Check constraint 'k' uses column 'b'/],
 		]) {
 			const o = await made(table);
@@ -757,6 +758,20 @@ for (const mode of ['list', 'plain']) {
 		a = await run(mode, o, ['ALTER TABLE t DROP COLUMN d, CHANGE c d int', 'SELECT * FROM t']);
 		ok(a);
 		assert.deepEqual(a[1].map(row), ['1 2 3']);
+	});
+
+	test(`#5289: the error numbers of a column of a foreign key and of CHANGE to a name that is taken (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const [action, answer] of [
+			['DROP COLUMN v', /1829 Cannot drop column 'v': needed in a foreign key constraint 'f' of table 't'/],
+			['CHANGE id v int', /1060 Duplicate column name 'v'/],
+			['CHANGE id v int, CHANGE v id int', /1235 .*a later part of the statement renames or drops/],
+		]) {
+			const o = await checked(mode, ['CREATE TABLE p (id int PRIMARY KEY, v int UNIQUE)', 'CREATE TABLE t (d int, CONSTRAINT f FOREIGN KEY (d) REFERENCES p (v))', 'CREATE TABLE u (a int)']);
+			const before = dump(o);
+			const [got] = await run(mode, o, [`ALTER TABLE p ${action}`]);
+			assert.match(String(got), answer, action);
+			assert.deepEqual(dump(o), before, action);
+		}
 	});
 
 	test(`a key and a CHECK of one name are two things, and a foreign key is not an index (${mode})`, { skip, timeout: 120000 }, async () => {
