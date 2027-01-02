@@ -24,5 +24,7 @@ for (const [approach, main, marks] of [['b', 'index.js', ['gateway', 'object']],
 		for (const name of ['default', 'Pages', 'PhpRuntime']) assert.ok(exportsOf(entry).includes(name), name);
 		const used = [...entry.outputFiles[0].text.matchAll(/\bmarked\("(\w+)"/g)].map((m) => m[1]).sort();
 		assert.deepEqual(used, marks);
+		// 2a counts alarms from this line, so b-dosql's object must wrap the product's alarm.
+		assert.equal((entry.outputFiles[0].text.match(/\balarmed\(\(\) => super\.alarm\(info\)/g) || []).length, approach === 'b' ? 1 : 0);
 	});
 }

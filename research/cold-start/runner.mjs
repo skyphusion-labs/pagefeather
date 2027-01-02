@@ -143,7 +143,7 @@ export function judge(approach, kind, rec, { nonce, last, seen }) {
 
 // ---------- Cloudflare ----------
 /** Names of the settings that are not the same in two read-backs. Never a value. */
-function differ(a, b) {
+export function differ(a, b) {
 	const flat = (x) => ({ ...x.text, ...Object.fromEntries(['logs', 'placement', 'limits', 'bindings', 'compat'].map((k) => [k, JSON.stringify(x[k])])) });
 	const [x, y] = [flat(a), flat(b)];
 	return [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => x[k] !== y[k]);
@@ -356,7 +356,7 @@ export async function run(cfg, deps) {
 }
 
 // ---------- command line ----------
-function args(argv) {
+export function args(argv) {
 	const o = {};
 	for (let i = 0; i < argv.length; i += 2) {
 		if (!/^--[a-z]+$/.test(argv[i]) || argv[i + 1] === undefined) throw new Refusal(`not understood: ${argv[i]}`);
@@ -364,8 +364,8 @@ function args(argv) {
 	}
 	return o;
 }
-const need = (o, k, from = '--') => { if (!o[k]) throw new Refusal(`${from}${k} is missing`); return o[k]; };
-const count = (v, d) => { if (v === undefined) return d; if (!/^\d+$/.test(v)) throw new Refusal(`not a count: ${v}`); return Number(v); };
+export const need = (o, k, from = '--') => { if (!o[k]) throw new Refusal(`${from}${k} is missing`); return o[k]; };
+export const count = (v, d) => { if (v === undefined) return d; if (!/^\d+$/.test(v)) throw new Refusal(`not a count: ${v}`); return Number(v); };
 
 export async function main(argv, env = process.env) {
 	const [cmd, ...rest] = argv;
