@@ -439,10 +439,11 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 					throw $this->pf_alter_error( 'HY000', 3959, "Check constraint '{$check['name']}' uses column '$old', hence column cannot be dropped or renamed." );
 				}
 			}
-			// The other table keeps the old name in its key. A temporary table has no such key.
+			// The other table keeps the old name in its key. A temporary table has no such key. pagefeather#5354: by the schema
+			// of the child, because a key can name its database and the record keeps that word as written.
 			$child = $temporary ? false : $this->execute_sqlite_query(
 				sprintf(
-					'SELECT table_name FROM %s WHERE referenced_table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE LIMIT 1',
+					'SELECT table_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE LIMIT 1',
 					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
 				),
 				array( $this->get_saved_db_name( $database ), $table, $old )
@@ -472,10 +473,10 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 			$saved = $this->get_saved_db_name( $database );
 			$used  = false !== $this->execute_sqlite_query(
 				sprintf(
-					'SELECT 1 FROM %s WHERE referenced_table_name IS NOT NULL AND ( ( table_schema = ? AND table_name = ? COLLATE NOCASE AND column_name = ? COLLATE NOCASE ) OR ( referenced_table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE ) ) LIMIT 1',
+					'SELECT 1 FROM %s WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ( ( table_name = ? COLLATE NOCASE AND column_name = ? COLLATE NOCASE ) OR ( referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE ) ) LIMIT 1',
 					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
 				),
-				array( $saved, $table, $name, $saved, $table, $name )
+				array( $saved, $table, $name, $table, $name )
 			)->fetchColumn();
 		}
 		if ( $used ) {

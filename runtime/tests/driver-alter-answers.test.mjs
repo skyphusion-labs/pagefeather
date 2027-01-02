@@ -723,6 +723,40 @@ test('a primary key that a foreign key points at does not start to keep the case
 	ok(await run('native', openObject(false), [OWN_P(), OWN_C, OWN_P().replace('CREATE TABLE', 'CREATE TEMPORARY TABLE'), `ALTER TABLE p ${named}`]));
 });
 
+// pagefeather#5354: a foreign key can name its database (REFERENCES wp.p). The record keeps that word as written, and
+// SQLite points the key at the table here, so each check answers as it does for REFERENCES p.
+const NUMBERS = 'CREATE TABLE p (`1e1` varchar(20) NOT NULL, `10` varchar(20) NOT NULL, id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (`1e1`, `10`), UNIQUE KEY id (id))';
+const NAMED = {
+	'a key that would keep the case': [(p) => [OWN_P(), OWN_C.replace('REFERENCES p', `REFERENCES ${p}`), ...OWN_ROWS],
+		'ALTER TABLE p MODIFY name varchar(20) COLLATE utf8mb4_bin NOT NULL', /1235 .*a case-sensitive primary key of p, which a foreign key of c points to/],
+	'a key of columns that read as numbers': [(p) => [NUMBERS, `CREATE TABLE c (id int NOT NULL PRIMARY KEY, a varchar(20), b varchar(20), FOREIGN KEY (a, b) REFERENCES ${p} (\`10\`, \`1e1\`))`],
+		'ALTER TABLE p MODIFY `1e1` varchar(20) COLLATE utf8mb4_bin NOT NULL, MODIFY `10` varchar(20) COLLATE utf8mb4_bin NOT NULL', /1235 .*a case-sensitive primary key of p, which a foreign key of c points to/],
+	'RENAME COLUMN': [(p) => [OWN_P(), OWN_C.replace('REFERENCES p', `REFERENCES ${p}`), ...OWN_ROWS],
+		'ALTER TABLE p RENAME COLUMN name TO nm', /1235 .*RENAME of a column of p that a foreign key of c points to/],
+	// The statement drops the key of the table to itself, so only the check of the name that CHANGE takes again sees it.
+	'CHANGE to the name of a dropped column': [(p) => [`CREATE TABLE p (id int NOT NULL PRIMARY KEY, k int NOT NULL, m int NOT NULL, up int, UNIQUE KEY k (k), UNIQUE KEY m (m), CONSTRAINT f FOREIGN KEY (up) REFERENCES ${p} (k))`, 'INSERT INTO p VALUES (1, 5, 6, 5)'],
+		'ALTER TABLE p DROP FOREIGN KEY f, DROP COLUMN k, CHANGE m k int NOT NULL', /1235 .*CHANGE to the name of a dropped column with a CHECK or a foreign key/],
+};
+const everything = (o) => [o.d.prepare('SELECT type, name, sql FROM sqlite_master ORDER BY type, name').all(),
+	...o.d.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map(({ name }) => o.d.prepare(`SELECT * FROM "${name}"`).all())].map((rows) => JSON.stringify(rows));
+for (const mode of ['list', 'plain']) {
+	for (const [label, [setup, alter, refused]] of Object.entries(NAMED)) {
+		test(`${label}: a foreign key that names its database counts (${mode})`, { skip, timeout: 120000 }, async () => {
+			const answers = [];
+			for (const parent of ['p', 'wp.p', 'WP.p']) {
+				const o = openObject(mode === 'plain');
+				ok(await run(mode, o, setup(parent)));
+				const before = everything(o);
+				const [a] = await run(mode, o, [alter]);
+				assert.match(String(a), refused, parent);
+				assert.deepEqual(everything(o), before, parent);
+				answers.push(a);
+			}
+			assert.deepEqual(answers.slice(1), [answers[0], answers[0]]);
+		});
+	}
+}
+
 // A new foreign key that points at a primary key of its own which keeps the case already.
 const CASED_P = (column = '', options = '') => `CREATE TABLE p (name varchar(20)${column} NOT NULL, id int NOT NULL)${options}`;
 const CASED_KEYS = ['ALTER TABLE p ADD PRIMARY KEY (name), ADD UNIQUE KEY id (id)', 'ALTER TABLE p MODIFY id int NOT NULL AUTO_INCREMENT'];
