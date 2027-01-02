@@ -164,8 +164,8 @@ On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A co
 How the tools apply the rules, fixed before any result:
 
 - The order of steps for one site:
-  1. Run the deploy tool one time, with `OBSERVABILITY=full` and `THROWAWAY=1`. It sets up the site and turns its logs on.
-  2. Run `runner.mjs config` on the rendered config. Write the output to `runtime/wrangler.deploy.<name>-entry.toml`, because `deploy/wr` refuses other names.
+  1. Run the deploy tool one time, with `OBSERVABILITY=full`, `THROWAWAY=1` and the `VARIANT` of the cell: `b-dosql`, or `a` for approach A. Always name it, because the default is `b-do`, which is in no cell, and `runner.mjs config` does not see the difference. The tool sets up the site and turns its logs on.
+  2. Run `runner.mjs config` on the rendered config. Write the output to `runtime/wrangler.deploy.<name>-entry.toml`, because `runner.mjs config` refuses other names.
   3. Deploy that config with `deploy/wr`, with the operator token as the secret `SPIKE_TOKEN`. Use the same token for all copies.
   4. Set the same admin password on all copies with `POST /_admin-password`. Try again until it works, because an object can keep the old code for some minutes.
   5. Start the runner. Each new-isolate sample is then a new value of `COLD_NONCE`. This does not call `/_install` or `/_activate`, and the log settings stay on.
