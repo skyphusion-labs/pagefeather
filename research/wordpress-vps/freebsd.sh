@@ -62,8 +62,10 @@ sysrc jail_list=pfstock
 service jail onestart pfstock
 
 ASSUME_ALWAYS_YES=yes pkg -j pfstock install -y nginx php83 php83-mysqli php83-mbstring \
-  php83-curl php83-gd php83-zip php83-xml php83-phar \
-  mariadb114-server mariadb114-client unzip
+  php83-curl php83-gd php83-zip php83-xml php83-phar php83-opcache \
+  mariadb114-server mariadb114-client python311 unzip
+
+# WORKLOAD_INSTALL
 
 fetch -o "$DIST/wordpress.zip" "https://wordpress.org/wordpress-$WP_VERSION.zip"
 fetch -o "$DIST/wordpress.zip.sha1" "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1"
@@ -82,9 +84,14 @@ fetch -o "$JAIL_ROOT/root/wp-cli.phar" \
 cat >"$JAIL_ROOT/usr/local/etc/nginx/nginx.conf" <<'NGINX'
 user www;
 worker_processes auto;
-events { worker_connections 1024; }
+events { worker_connections 2048; }
 http {
     include mime.types;
+    default_type application/octet-stream;
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout 30;
+    gzip off;
     server {
         listen 127.0.0.1:8080;
         server_name _;
@@ -105,6 +112,10 @@ NGINX
 cat >"$JAIL_ROOT/usr/local/etc/mysql/my.cnf" <<'MYSQL_CONFIG'
 [mysqld]
 bind-address=127.0.0.1
+innodb_buffer_pool_size=1G
+innodb_log_file_size=256M
+max_connections=100
+skip_name_resolve=ON
 MYSQL_CONFIG
 chmod 644 "$JAIL_ROOT/usr/local/etc/mysql/my.cnf"
 
@@ -114,11 +125,27 @@ fi
 if [ ! -f "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf" ]; then
   cp "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf.default" "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf"
 fi
-sed -i '' 's/^listen = .*/listen = 127.0.0.1:9000/' \
+sed -i '' \
+  -e 's/^listen = .*/listen = 127.0.0.1:9000/' \
+  -e 's/^pm = .*/pm = dynamic/' \
+  -e 's/^pm.max_children = .*/pm.max_children = 8/' \
+  -e 's/^pm.start_servers = .*/pm.start_servers = 4/' \
+  -e 's/^pm.min_spare_servers = .*/pm.min_spare_servers = 2/' \
+  -e 's/^pm.max_spare_servers = .*/pm.max_spare_servers = 4/' \
   "$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf"
+printf '\npm.max_requests = 1000\n' >>"$JAIL_ROOT/usr/local/etc/php-fpm.d/www.conf"
 if [ ! -f "$JAIL_ROOT/usr/local/etc/php.ini" ]; then
   cp "$JAIL_ROOT/usr/local/etc/php.ini-production" "$JAIL_ROOT/usr/local/etc/php.ini"
 fi
+cat >"$JAIL_ROOT/usr/local/etc/php/zz-performance.ini" <<'PHP_INI'
+memory_limit=256M
+opcache.enable=1
+opcache.memory_consumption=256
+opcache.interned_strings_buffer=16
+opcache.max_accelerated_files=20000
+opcache.validate_timestamps=0
+opcache.save_comments=1
+PHP_INI
 cat >>"$JAIL_ROOT/etc/rc.conf" <<'JAIL_RC'
 mysql_enable="YES"
 php_fpm_enable="YES"
@@ -132,6 +159,8 @@ printf 'ADMIN_USER=admin\nADMIN_PASSWORD=%s\n' "$ADMIN_PASSWORD" \
 chmod 600 /root/pf-stock-wp-admin.env
 
 jexec pfstock service mysql-server start
+jexec pfstock /usr/local/sbin/php-fpm -t
+jexec pfstock /usr/local/sbin/nginx -t
 jexec pfstock /usr/local/bin/mariadb -u root <<SQL
 CREATE DATABASE wordpress CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER 'wp'@'127.0.0.1' IDENTIFIED BY '$DB_PASSWORD';
@@ -159,6 +188,8 @@ if ! printf '%s\n' "$ADMIN_PASSWORD" | jexec pfstock /usr/local/bin/php /root/wp
   echo 'WP-CLI core install failed' >&2
   exit 1
 fi
+jexec pfstock /usr/local/bin/php /root/wp-cli.phar rewrite structure '/%postname%/' \
+  --path=/usr/local/www/wordpress --allow-root >/dev/null
 
 fetch -o "$STATE/home.html" http://127.0.0.1:8080/
 grep -q 'WordPress baseline' "$STATE/home.html"
@@ -166,7 +197,18 @@ fetch -o /dev/null http://127.0.0.1:8080/wp-admin/
 sockstat -4 -l -P tcp -j pfstock >"$STATE/listeners"
 grep -Eq '(^|[[:space:]])127\.0\.0\.1:3306([[:space:]]|$)' "$STATE/listeners"
 jexec pfstock /usr/local/bin/php -v >"$STATE/php-version.txt"
-head -1 "$STATE/php-version.txt" >"$STATE/versions"
-jexec pfstock /usr/local/bin/mariadb --version >>"$STATE/versions"
+{
+  head -1 "$STATE/php-version.txt"
+  jexec pfstock /usr/local/bin/mariadb --version
+  jexec pfstock /usr/local/bin/php -i | grep -E '^(memory_limit|opcache.enable|opcache.memory_consumption|opcache.max_accelerated_files) =>'
+  jexec pfstock /usr/local/bin/mariadb -u root -N \
+    -e "SHOW VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size', 'innodb_log_file_size', 'max_connections')"
+} >"$STATE/versions"
+grep -Eq '^innodb_buffer_pool_size[[:space:]]+1073741824$' "$STATE/versions"
+grep -Eq '^innodb_log_file_size[[:space:]]+268435456$' "$STATE/versions"
+grep -Eq '^max_connections[[:space:]]+100$' "$STATE/versions"
+jexec pfstock /usr/local/bin/python3.11 /usr/local/bin/pf-workload.py \
+  --target stock-freebsd --base-url http://127.0.0.1:8080 \
+  --requests 2 --warmup 1 --concurrency 1 >"$STATE/workload-smoke.json"
 printf 'ready %s\n' "$(date -u +%FT%TZ)" >"$STATE/status"
 touch "$STATE/ready"

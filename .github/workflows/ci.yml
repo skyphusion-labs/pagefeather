@@ -448,6 +448,8 @@ jobs:
         run: bash tests/ci/js-syntax.sh
       - name: Shell syntax
         run: bash tests/ci/shell-syntax.sh
+      - name: HTTP workload against a local stub (#5358)
+        run: python3 -I research/wordpress-vps/workload-test.py
       - name: No process substitution in the macOS-run scripts (macOS /bin/bash 3.2 leaks one fd each)
         run: |
           set -u

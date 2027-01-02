@@ -26,8 +26,10 @@ mkdir -p "$APP"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl unzip openssl docker.io docker-compose-v2
+apt-get install -y ca-certificates curl unzip openssl python3 docker.io docker-compose-v2
 systemctl enable --now docker
+
+# WORKLOAD_INSTALL
 
 curl -q -fsSL --retry 3 "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$APP/wordpress.zip"
 curl -q -fsSL --retry 3 "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$APP/wordpress.zip.sha1"
@@ -43,8 +45,40 @@ printf '%s  %s\n' "$WP_CLI_SHA512" "$APP/wp-cli.phar" | sha512sum -c -
 
 cat >"$APP/Dockerfile" <<'DOCKERFILE'
 FROM php:8.3-fpm@sha256:e3bfbde2c74c0c75cf80ef90c1a6d4b7c7f782fd93e8a727435a20e9de2c1883
-RUN docker-php-ext-install mysqli opcache
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libpng-dev libjpeg62-turbo-dev libfreetype6-dev libzip-dev \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-install -j2 mysqli opcache gd zip \
+    && rm -rf /var/lib/apt/lists/*
+COPY php-performance.ini /usr/local/etc/php/conf.d/zz-performance.ini
+RUN sed -i \
+      -e 's/^pm = .*/pm = dynamic/' \
+      -e 's/^pm.max_children = .*/pm.max_children = 8/' \
+      -e 's/^pm.start_servers = .*/pm.start_servers = 4/' \
+      -e 's/^pm.min_spare_servers = .*/pm.min_spare_servers = 2/' \
+      -e 's/^pm.max_spare_servers = .*/pm.max_spare_servers = 4/' \
+      /usr/local/etc/php-fpm.d/www.conf \
+    && printf '\npm.max_requests = 1000\n' >> /usr/local/etc/php-fpm.d/www.conf
 DOCKERFILE
+
+cat >"$APP/php-performance.ini" <<'PHP_INI'
+memory_limit=256M
+opcache.enable=1
+opcache.memory_consumption=256
+opcache.interned_strings_buffer=16
+opcache.max_accelerated_files=20000
+opcache.validate_timestamps=0
+opcache.save_comments=1
+PHP_INI
+
+cat >"$APP/mariadb-performance.cnf" <<'MYSQL'
+[mysqld]
+innodb_buffer_pool_size=1G
+innodb_log_file_size=256M
+max_connections=100
+skip_name_resolve=ON
+MYSQL
+chmod 644 "$APP/mariadb-performance.cnf"
 
 cat >"$APP/nginx.conf" <<'NGINX'
 server {
@@ -63,6 +97,22 @@ server {
 }
 NGINX
 
+cat >"$APP/nginx-main.conf" <<'NGINX_MAIN'
+user nginx;
+worker_processes auto;
+pid /var/run/nginx.pid;
+events { worker_connections 2048; }
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout 30;
+    gzip off;
+    include /etc/nginx/conf.d/*.conf;
+}
+NGINX_MAIN
+
 cat >"$APP/compose.yaml" <<'COMPOSE'
 services:
   db:
@@ -74,6 +124,7 @@ services:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
     volumes:
       - db-data:/var/lib/mysql
+      - ./mariadb-performance.cnf:/etc/mysql/conf.d/zz-performance.cnf:ro
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
@@ -95,6 +146,7 @@ services:
       - "127.0.0.1:8080:80"
     volumes:
       - ./wordpress:/var/www/html:ro
+      - ./nginx-main.conf:/etc/nginx/nginx.conf:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - php
@@ -131,11 +183,23 @@ if ! printf '%s\n' "$ADMIN_PASSWORD" | docker compose exec -T php php /srv/wp-cl
   echo 'WP-CLI core install failed' >&2
   exit 1
 fi
+docker compose exec -T php php /srv/wp-cli.phar rewrite structure '/%postname%/' \
+  --path=/var/www/html --allow-root >/dev/null
 
 curl -q -fsSL --max-time 20 http://127.0.0.1:8080/ -o /var/lib/pf-stock-wp/home.html
 grep -q 'WordPress baseline' /var/lib/pf-stock-wp/home.html
 curl -q -fsSL --max-time 20 http://127.0.0.1:8080/wp-admin/ -o /dev/null
-docker compose exec -T php php -v | head -1 > /var/lib/pf-stock-wp/versions
-docker compose exec -T db mariadb --version >> /var/lib/pf-stock-wp/versions
+{
+  docker compose exec -T php php -v | head -1
+  docker compose exec -T db mariadb --version
+  docker compose exec -T php php -i | grep -E '^(memory_limit|opcache.enable|opcache.memory_consumption|opcache.max_accelerated_files) =>'
+  MYSQL_PWD="$DB_PASSWORD" docker compose exec -T -e MYSQL_PWD db mariadb -u wp -N \
+    -e "SHOW VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size', 'innodb_log_file_size', 'max_connections')"
+} > /var/lib/pf-stock-wp/versions
+grep -Eq '^innodb_buffer_pool_size[[:space:]]+1073741824$' /var/lib/pf-stock-wp/versions
+grep -Eq '^innodb_log_file_size[[:space:]]+268435456$' /var/lib/pf-stock-wp/versions
+grep -Eq '^max_connections[[:space:]]+100$' /var/lib/pf-stock-wp/versions
+python3 "$APP/workload.py" --target stock-linux --base-url http://127.0.0.1:8080 \
+  --requests 2 --warmup 1 --concurrency 1 > /var/lib/pf-stock-wp/workload-smoke.json
 printf 'ready %s\n' "$(date -u +%FT%TZ)" >/var/lib/pf-stock-wp/status
 touch /var/lib/pf-stock-wp/ready

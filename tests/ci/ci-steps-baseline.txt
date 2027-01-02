@@ -14,6 +14,7 @@ Fetches from github.com retry, bounded, and a real failure still fails (#3084)
 PHP syntax
 JS syntax
 Shell syntax
+HTTP workload against a local stub (#5358)
 No process substitution in the macOS-run scripts (macOS /bin/bash 3.2 leaks one fd each)
 Merge queue gate (#1070)
 opcache-build path decision sees a renamed file (#2643)

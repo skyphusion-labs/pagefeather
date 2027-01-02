@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Exercise the workload command against a local HTTP server."""
+
+import http.server
+import json
+import pathlib
+import subprocess
+import sys
+import threading
+import unittest
+
+
+SCRIPT = pathlib.Path(__file__).with_name("workload.py")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/":
+            status, body = 200, b"WordPress baseline"
+        elif self.path == "/wp-json/wp/v2/posts" and not self.server.fail_posts:
+            status, body = (200, b"WordPress baseline") if self.server.html_posts else (200, b"[]")
+        else:
+            status, body = 503, b"unavailable"
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Type", "application/json" if self.path == "/wp-json/wp/v2/posts" and not self.server.html_posts else "text/html")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, _format, *_args):
+        pass
+
+
+class WorkloadTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server.fail_posts = False
+        cls.server.html_posts = False
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+
+    def invoke(self):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--target", "test", "--base-url",
+             f"http://127.0.0.1:{self.server.server_port}", "--requests", "4",
+             "--warmup", "0", "--concurrency", "2"],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_success_records_both_paths(self):
+        self.server.fail_posts = False
+        self.server.html_posts = False
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = json.loads(result.stdout)["paths"]
+        self.assertEqual(rows["/"]["status_counts"], {"200": 4})
+        self.assertEqual(rows["/wp-json/wp/v2/posts"]["status_counts"], {"200": 4})
+
+    def test_failure_keeps_result_and_fails_command(self):
+        self.server.fail_posts = True
+        self.server.html_posts = False
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["paths"]["/wp-json/wp/v2/posts"]["status_counts"], {"503": 4})
+
+    def test_html_200_is_not_rest_success(self):
+        self.server.fail_posts = False
+        self.server.html_posts = True
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1)
+        row = json.loads(result.stdout)["paths"]["/wp-json/wp/v2/posts"]
+        self.assertEqual(row["status_counts"], {"200": 4})
+        self.assertEqual(row["error_counts"], {"UnexpectedContentType": 4})
+
+
+if __name__ == "__main__":
+    unittest.main()
