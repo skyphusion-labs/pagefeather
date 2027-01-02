@@ -1034,8 +1034,11 @@ test('Bunny Database: an expression default under a kept key that the other colu
 		const o = await bunnySite([create, rows]);
 		const old = dump(o);
 		const r = await bunny(o, ['ALTER TABLE r DROP a, ADD a int DEFAULT (1+1)']);
-		// The values are not known before the batch, so the copy in it stops on the key.
-		assert.equal(r.results[0].info?.[1][1], 1062, create + ': ' + r.results[0].error);
+		// The values are not known before the batch, so the copy in it stops on the key. The batch answers with the
+		// error of the database, which the driver gives as 1105.
+		assert.equal(r.results[0].info?.[1][1], 1105, create + ': ' + r.results[0].error);
+		assert.match(r.results[0].error, /UNIQUE constraint failed/, create);
+		assert.equal(o.batches.length, 1, create);
 		assert.deepEqual(dump(o), old, create);
 		assert.equal(o.keys(), 1, create);
 		o.close();
