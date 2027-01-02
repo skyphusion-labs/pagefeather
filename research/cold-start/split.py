@@ -269,6 +269,7 @@ def split(runs):
     for kind in h['kinds'] if h['warm'] else []:
         good = lambda c: c[kind].get('noiseOk') and c['warm'].get('noiseOk') and 'split' in c[kind] and c[kind]['split']['valid'] and c[kind]['split']['explained'] >= PASS
         out['kinds'][kind]['pass'] = h['purpose'] == 'result' and not hid and not noisy and all(bool(good(c)) for c in each)
+    out['pass'] = bool(h['kinds'] and h['warm']) and all(out['kinds'][k]['pass'] for k in h['kinds'])  # the page: every cold kind, on both copies
     if h['purpose'] != 'result':
         bad('this is a trial: it shows that the join works, and its numbers are thrown away')
     return out

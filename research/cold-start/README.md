@@ -106,7 +106,7 @@ For each quiet-object sample, record `memLive` and `retiredMem`. They are in the
 
 Method corrections for a new isolate:
 
-- The normal deploy tool calls `/_install` and `/_activate`. Both start PHP before the first sample. So use it one time, to set up the site. After that, each new-isolate sample comes from a plain version upload. "The order of steps for one site" below has the full order.
+- The normal deploy tool calls `/_install` and `/_activate`. Both start PHP before the first sample. So use it one time, to set up the site. After that, each new-isolate sample comes from a plain version upload. "The order of steps" below has the full order.
 - Cloudflare can delay a code update on a Durable Object by up to 300 s. Accept a sample only after the new nonce is read back.
 - The product does not report a nonce today. That needs a small test-only change, kept in this folder.
 
@@ -164,7 +164,7 @@ Checks on the split:
 
 On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A cold request's start and PHP times hold the fetch waits and leave out most CPU. The pack wait timer still works there, because a fetch moves the clock.
 
-**Tools.** They are in this folder and are tested offline. On hosted b-dosql sites, the first trial and the copy check used `runner.mjs config`, `runner.mjs run` with `--purpose trial`, `split.py logs` and `split.py split` on one sitting. These parts had no hosted use before the pilot, which is their first: a run of two sittings, the digest in the runner's start line, and `split.py pilot`. `split.py split` on two sittings has run only on made-up data, and the pilot does not use it. So the first page of cell 1 is its first hosted use. The tools have not run on approach A, so a three-sample trial comes first there (rule 9). Split the trial too: it shows if the join to Cloudflare's log works. A trial never passes.
+**Tools.** They are in this folder and are tested offline. On hosted b-dosql sites, the first trial and the copy check used `runner.mjs config`, `runner.mjs run` with `--purpose trial`, and `split.py logs`. The trial also used `split.py split`, in an older form for one sitting. The copy check used `copies.py`. The pilot is the first hosted use of a run of two sittings, the digest in the runner's start line, and `split.py pilot`. The present `split.py split` has run only on made-up data, and the pilot does not use it. So the first page of cell 1 is its first hosted use. The tools have not run on approach A, so a three-sample trial comes first there (rule 9). Split the trial too: it shows if the join to Cloudflare's log works. A trial never passes.
 
 | File | What it does |
 | --- | --- |
@@ -180,7 +180,7 @@ On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A co
 How the tools apply the rules, fixed before any result:
 
 - The order of steps. Do step 1 for both copies before step 2 for either one, from the same commit, with no change to the files in between. Steps 2 and 3 then give both copies the one build that is in `runtime/build`:
-  1. Run the deploy tool one time, with `OBSERVABILITY=full`, `THROWAWAY=1` and the `VARIANT` of the cell: `b-dosql`, or `a` for approach A. Always name it, because the default is `b-do`, which is in no cell, and `runner.mjs config` does not see the difference. The tool sets up the site and turns its logs on.
+  1. Run the deploy tool one time, with `OBSERVABILITY=full`, `THROWAWAY=1`, `BENCH=0` and the `VARIANT` of the cell: `b-dosql`, or `a` for approach A. Always name it, because the default is `b-do`, which is in no cell, and `runner.mjs config` does not see the difference. The tool sets up the site and turns its logs on. Without `BENCH=0` it also measures the site and leaves a result file in the repository. The next build is then marked `-dirty`, and `split.py` refuses it, but only after both sittings. So before step 2, check that `git status` is empty and that `runtime/build/build-id.js` has no `-dirty`.
   2. Run `runner.mjs config` on the rendered config. Write the output to `runtime/wrangler.deploy.<name>-entry.toml`, because `runner.mjs config` refuses other names.
   3. Deploy that config with `deploy/wr`, with the operator token as the secret `SPIKE_TOKEN`. Use the same token for all copies and both sittings.
   4. Set the same admin password on all copies with `POST /_admin-password`. Try again until it works, because an object can keep the old code for some minutes.
@@ -227,7 +227,10 @@ The sizes are per copy and sitting, so a page gets twice as many. They hold for 
 - One kind over the noise limit on one copy, cold or warm, voids the whole page. No kind of it passes, also not a kind that was within the limit.
 - The whole page is done again: all kinds, both copies, two new sittings.
 - Only the second try counts. A pass from the first try does not stand, and the two tries are never mixed. The result shows the numbers of both.
-- A kind that is within the noise limit but under 80% does not void the other kind, and it is not a reason to do the page again.
+- Being under 80% is not a reason to do the page again. The one exception is the one added timer. It needs new samples, so the whole page is run again with the timer, and then only that run counts, for every kind.
+- A page has one noise redo in total. A run with the timer that is over the limit can use it only if the page did not use it before.
+- `split.py` shows a verdict for each kind, but a page passes only if every cold kind passes on both copies.
+- A page can also fail because a sample ran twice, because the parts are over 110% of the gap, or because too few samples joined. No redo is set for these: stop and ask the maintainer.
 
 If the better try of each kind could count, chance alone would give more passes.
 

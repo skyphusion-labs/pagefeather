@@ -101,6 +101,8 @@ class Split(unittest.TestCase):
                 r['totalMs'] *= 1.2
         out = S.split(runs)
         self.assertEqual((out['copies']['1']['kinds']['warm']['noiseOk'], out['copies']['2']['kinds']['warm']['noiseOk'], out['kinds']['new']['pass']), (True, False, False))
+        self.assertFalse(out['pageNoiseOk'])
+        self.assertIn('do the whole page again one time', out['problems'][-1])
 
     def test_refuses_what_is_not_two_sittings_of_the_same_copies(self):
         def start(**k):
@@ -118,17 +120,18 @@ class Split(unittest.TestCase):
             S.split(both(purpose='trial'))
 
     def test_noise_in_one_kind_voids_the_whole_page(self):
-        runs = both(kinds=('new', 'quiet'))
-        for r in runs[1][0]:
-            if r['t'] == 'req' and r['kind'] == 'new' and r['copy'] == '2':
-                r['totalMs'] *= 1.2
-        out = S.split(runs)
-        k = out['copies']['2']['kinds']
-        self.assertEqual((k['new']['noiseOk'], k['quiet']['noiseOk'], k['warm']['noiseOk']), (False, True, True))
-        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk']), (False, False, False))
-        self.assertIn('do the whole page again one time', out['problems'][-1])
+        for noisy in ('1', '2'):
+            runs = both(kinds=('new', 'quiet'))
+            for r in runs[1][0]:
+                if r['t'] == 'req' and r['kind'] == 'new' and r['copy'] == noisy:
+                    r['totalMs'] *= 1.2
+            out = S.split(runs)
+            k = out['copies'][noisy]['kinds']
+            self.assertEqual((k['new']['noiseOk'], k['quiet']['noiseOk'], k['warm']['noiseOk']), (False, True, True))
+            self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk'], out['pass']), (False, False, False, False))
+            self.assertIn('do the whole page again one time', out['problems'][-1])
         out = S.split(both(kinds=('new', 'quiet')))
-        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk'], out['problems']), (True, True, True, []))
+        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk'], out['pass'], out['problems']), (True, True, True, True, []))
 
     def test_a_low_share_in_one_kind_leaves_the_other(self):
         runs = both(kinds=('new', 'quiet'))
@@ -137,7 +140,7 @@ class Split(unittest.TestCase):
                 if e.get('inv') and e['model'] == 'durableObject' and '-new-' in e['rid']:
                     e['cpu'] = 900
         out = S.split(runs)
-        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk']), (False, True, True))
+        self.assertEqual((out['kinds']['new']['pass'], out['kinds']['quiet']['pass'], out['pageNoiseOk'], out['pass']), (False, True, True, False))
 
     def test_the_start_only_page_can_be_over_the_noise_limit(self):
         out = S.split(both(page='start', warm=0, later=1.11))
@@ -212,7 +215,7 @@ class Split(unittest.TestCase):
 
     def test_a_trial_splits_but_never_passes(self):
         out, k, whole = self.kind(purpose='trial')
-        self.assertEqual((k['joined'], whole['pass']), (4, False))
+        self.assertEqual((k['joined'], whole['pass'], out['pass'], 'pageNoiseOk' in out), (4, False, False, False))
         self.assertIn('trial', out['problems'][-1])
 
     def test_below_wall_stays_negative_and_is_counted(self):
