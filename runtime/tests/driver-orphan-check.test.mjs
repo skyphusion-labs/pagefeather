@@ -512,6 +512,7 @@ const REFUSED_5289 = {
 	'a number column to an integer type, under a text parent with no such value': [TEXT_PARENT('varchar(20)', '1.0'), TO_BIGINT, /1452 Cannot add or update a child row/],
 };
 const TAKEN_5289 = {
+	'a double -0.0 to an integer type, under a text parent with 0': [NUMBER_PARENT('double', '-0.0', '0'), TO_BIGINT],
 	'a decimal column to an integer type, under a text parent': [NUMBER_PARENT('decimal(10,2)', '1.00', '1'), TO_BIGINT],
 	'a float column to an integer type, under a text parent': [NUMBER_PARENT('float', '1.0', '1'), TO_BIGINT],
 	'a large number to an integer type, under a text parent': [NUMBER_PARENT('double', '1e18', '1000000000000000000'), TO_BIGINT],
