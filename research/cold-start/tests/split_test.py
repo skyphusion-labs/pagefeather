@@ -118,6 +118,11 @@ class Split(unittest.TestCase):
                 S.split(runs)
         with self.assertRaisesRegex(SystemExit, 'not 2'):
             S.split(both(purpose='trial'))
+        one = both()[0]
+        with self.assertRaisesRegex(SystemExit, 'same run is given two times'):
+            S.split([one, one])
+        with self.assertRaisesRegex(SystemExit, 'wrong order'):
+            S.split(both()[::-1])
 
     def test_noise_in_one_kind_voids_the_whole_page(self):
         for noisy in ('1', '2'):
@@ -276,10 +281,11 @@ class Pilot(unittest.TestCase):
                 S.pilot(runs)
 
     def test_a_sample_that_ran_twice_is_left_out_and_stops_it(self):
-        runs = self.runs([1000] * 9 + [9000])
+        runs = self.runs([1000] * 5 + [1020] * 5)  # the median of all ten is 1010, and of the nine that ran once 1000
         runs[1][1].append(dict(rid='again', model='durableObject', line=dict(m='cold', id='2-new-9', at='object')))
         out = S.pilot(runs)
         self.assertEqual((out['why'], out['coldPerSitting'], out['next']), (['copy 2, new: 1 samples ran more than once, so they are left out'], None, 'stop and ask the maintainer'))
+        self.assertEqual((out['kinds']['2 new']['sittingMs'], out['kinds']['1 new']['sittingMs']), ([1010, 1000], [1010, 1010]))
 
     def test_a_log_with_too_few_samples_stops_it(self):
         for lost, why in ((1, []), (2, ['copy 1, new: under 90% joined in a sitting (8 of 10)'])):

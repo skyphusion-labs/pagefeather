@@ -181,13 +181,13 @@ def sittings(runs, purpose):
     if len(heads) != want:
         raise SystemExit('refused: a %s is %d sitting(s), not %d' % (first['purpose'], want, len(heads)))
     for h in heads[1:]:
+        if h['run'] == first['run']:
+            raise SystemExit('refused: the same run is given two times')
         unlike = [k for k in ('purpose', 'cell', 'page', 'cold', 'warm', 'kinds', 'settings', 'same') if h.get(k) != first.get(k)]
         if unlike:
             raise SystemExit('refused: the sittings differ in %s' % ', '.join(unlike))
         if h['copies'] != first['copies'][::-1]:
             raise SystemExit('refused: the second sitting does not have the same copies in the reverse order')
-        if h['run'] == first['run']:
-            raise SystemExit('refused: the same run is given two times')
         if h['at'] < first['at']:
             raise SystemExit('refused: the sittings are in the wrong order: give the earlier one first')
         if h['at'] - first['at'] < APART_MS:
