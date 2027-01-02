@@ -433,3 +433,46 @@ test('the local bridge of Deno announces no batch and takes no list', async () =
 	assert.equal(JSON.parse(local).error, 'Unsupported operation');
 	assert.deepEqual(calls, []);
 });
+
+// pagefeather#5264: Bunny answered HTTP 400 and had committed the batch. No such answer means "nothing changed".
+test('each answer of a Bunny list that is not a readable batch result is not known, and nothing is sent after it', async () => {
+	const batchReply = (result) => () => Response.json({ baton: 'b', results: [{ type: 'ok', response: { type: 'batch', result } }] });
+	const answers = {
+		'HTTP 400': () => new Response('unknown request type', { status: 400 }),
+		'HTTP 500': () => new Response('', { status: 500 }),
+		'a body that is not JSON': () => new Response('<html>'),
+		'an error result': () => Response.json({ baton: 'b', results: [{ type: 'error', error: { message: 'refused' } }] }),
+		'no batch result': batchReply(undefined),
+		'no step errors': batchReply({ step_results: [null] }),
+		'too few steps': batchReply({ step_results: [{}], step_errors: [null] }),
+		'no answer': () => { throw new Error('the answer is lost'); },
+	};
+	for (const [name, answer] of Object.entries(answers)) {
+		const calls = [];
+		const client = connectBunnyHttpSql('https://example.lite.bunnydb.net/v2/pipeline', async (_url, { body }) => {
+			const { requests } = JSON.parse(body);
+			calls.push(requests.map(({ type }) => type));
+			if (requests[0].type === 'batch') return answer();
+			const closing = requests.at(-1).type === 'close';
+			return Response.json({ baton: closing ? null : 'b', results: requests.map(({ type }) => ({ type: 'ok', response: { type } })) });
+		}, { token: 't' });
+		const reply = JSON.parse(await client.message(JSON.stringify({ list })));
+		assert.equal(reply.ok, false, name);
+		assert.match(reply.error, /^pf: the result is not known/, name);
+		assert.equal(JSON.parse(await client.message(JSON.stringify({ sql: 'SELECT 1' }))).ok, false, name);
+		await assert.rejects(client.endRequest(), name);
+		assert.deepEqual(calls.filter((types) => types.includes('batch')), [['batch']], name);
+		assert.deepEqual(calls.slice(calls.findIndex((types) => types[0] === 'batch') + 1).filter((types) => types.join() !== 'close'), [], name);
+	}
+});
+
+test('a Bunny batch passes on the text of the failed step, with each of the two prefixes of Bunny', async () => {
+	for (const message of ['SQLite error: UNIQUE constraint failed: p.id', 'SQL input error: no such column: nope (at offset 34)']) {
+		const { client, send } = batchEndpoint((steps) => ({
+			step_results: steps.map(({ stmt }) => (['BEGIN IMMEDIATE', 'ROLLBACK'].includes(stmt.sql) ? {} : null)),
+			step_errors: steps.map(({ stmt }) => (stmt.sql === 'A' ? { message, code: 'X' } : null)),
+		}));
+		assert.deepEqual(await send({ list }), { ok: false, error: message, at: 0 });
+		await client.endRequest();
+	}
+});

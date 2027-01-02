@@ -200,7 +200,7 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 			({ step_results: done, step_errors: errors } = result);
 			if (done?.length !== steps.length || errors?.length !== steps.length) throw new Error('Invalid SQL batch response');
 		} catch (error) {
-			// The batch can be done. It is not sent again, and this request sends no other statement.
+			// The batch can be done, also after an HTTP error (measured). It is not sent again, and this request sends no other statement.
 			failure ||= error;
 			throw new Error(unknownResult + ': ' + error.message);
 		}
