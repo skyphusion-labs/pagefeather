@@ -7,8 +7,8 @@
 # copy, and its writes, the rebuild and the later writes go to the database as ONE list. A guard at the start of the list
 # stops it when another request changed the table after the copy was made.
 #
-# D1 and Bunny Database run such a list. Bunny Database can also turn foreign keys off in it, so a table that a key
-# points to can be changed there, as it could one statement at a time.
+# D1 and Bunny Database run such a list. A Bunny batch turns foreign keys off, as a rebuild one statement at a time
+# does, so a table that a key points to can be changed there, and rows with no parent do not stop a change.
 #
 # It runs after all other patches, and it stops the build when a text it expects is not there, once.
 import io
@@ -97,8 +97,6 @@ patch(con, [
      "\tpublic $pf_near = array();\n\n"
      "\t/** @var array The writes that ran on the copy. */\n"
      "\tpublic $pf_log = array();\n\n"
-     "\t/** @var bool A key points to the table of the plan, and the batch turns foreign keys off (Bunny Database). */\n"
-     "\tpublic $pf_parent_off = false;\n\n"
      + QUERY),
     (PREPARE,
      COPY
@@ -122,14 +120,29 @@ PLAN = """\t/** pagefeather#5264: true when the database runs a list in one tran
 		return false;
 	}
 
-	/** True when the statement adds a foreign key. A REFERENCES on a column makes none. */
-	private function pf_alter_adds_key( WP_Parser_Node $node ): bool {
+	/**
+	 * The foreign keys that the statement adds: the parent table and the lower case names of the columns. A REFERENCES on
+	 * a column makes no key.
+	 */
+	private function pf_alter_new_keys( WP_Parser_Node $node, string $table ): array {
+		$name = function ( $item ): string {
+			return $this->unquote_sqlite_identifier( $this->translate( $item ) );
+		};
+		$keys = array();
 		foreach ( $node->get_descendant_nodes( 'tableConstraintDef' ) as $def ) {
-			if ( $def->get_first_descendant_node( 'references' ) ) {
-				return true;
+			$reference = $def->get_first_descendant_node( 'references' );
+			if ( ! $reference ) {
+				continue;
 			}
+			$columns = array();
+			foreach ( $def->get_descendant_nodes( 'keyPart' ) as $part ) {
+				$columns[] = strtolower( $name( $part->get_first_child_node( 'identifier' ) ) );
+			}
+			$parts  = $reference->get_first_child_node( 'tableRef' )->get_descendant_nodes( 'identifier' );
+			$parent = $name( end( $parts ) );
+			$keys[] = array( 0 === strcasecmp( $parent, $table ) ? $this->pf_alter_name_after( $node, $table ) : $parent, $columns );
 		}
-		return false;
+		return $keys;
 	}
 
 	/** The name that the table has after the statement. */
@@ -161,7 +174,7 @@ PLAN = """\t/** pagefeather#5264: true when the database runs a list in one tran
 			$guard = $this->pf_plan_begin( $table, $named );
 			$this->pf_alter_unplanned( $node );
 			if ( null !== $guard ) {
-				$this->pf_plan_send( $guard, $table, $this->pf_alter_adds_key( $node ) ? $this->pf_alter_name_after( $node, $table ) : null );
+				$this->pf_plan_send( $guard, $this->pf_alter_name_after( $node, $table ), $table, $this->pf_alter_new_keys( $node, $table ) );
 			}
 		} finally {
 			$this->connection->pf_plan = null;
@@ -277,8 +290,6 @@ PLAN = """\t/** pagefeather#5264: true when the database runs a list in one tran
 		$this->connection->pf_log  = array();
 		$this->pf_list             = array();
 
-		$this->connection->pf_parent_off = false;
-
 		$guard = '_wp_sqlite_pf_guard';
 		return array(
 			array( "CREATE TABLE $guard (ok int)", array() ),
@@ -311,15 +322,16 @@ PLAN = """\t/** pagefeather#5264: true when the database runs a list in one tran
 	}
 
 	/** Sends the guard, the writes of the record and the writes of the table as one list. */
-	private function pf_plan_send( array $guard, string $table, ?string $new_key_of ): void {
+	private function pf_plan_send( array $guard, string $name_after, string $table, array $new_keys ): void {
 		$list                      = array_merge( $this->connection->pf_log, $this->pf_list );
 		$this->connection->pf_plan = null;
 		$this->pf_list             = null;
 		if ( ! $list ) {
 			return;
 		}
-		$parent_off = $this->connection->pf_parent_off;
-		if ( $parent_off ) {
+		$pdo      = $this->connection->get_pdo();
+		$keys_off = $pdo->batch_keys_off();
+		if ( $keys_off ) {
 			// A drop of the table with the keys on deletes or changes the rows that point to it: the keys must be off here.
 			$name = '_wp_sqlite_pf_guard';
 			array_splice(
@@ -332,19 +344,24 @@ PLAN = """\t/** pagefeather#5264: true when the database runs a list in one tran
 				)
 			);
 			// With the keys off nothing checks a new key. Another request can have added a row since the first check.
-			if ( null !== $new_key_of ) {
-				$name = '_wp_sqlite_pf_check';
-				array_push(
-					$list,
-					array( "CREATE TABLE $name (ok int)", array() ),
-					array( "CREATE TRIGGER {$name}_stop BEFORE INSERT ON $name WHEN NEW.ok = 0 BEGIN SELECT RAISE(ABORT, 'pf: a row has no parent'); END", array() ),
-					array( "INSERT INTO $name SELECT CASE WHEN EXISTS (SELECT 1 FROM pragma_foreign_key_check(?)) THEN 0 ELSE 1 END", array( $new_key_of ) ),
-					array( "DROP TABLE $name", array() )
-				);
+			// Only the new keys are read: a row with no parent under an older key does not stop the change, as before.
+			if ( $new_keys && ! in_array( $this->session_system_variables['foreign_key_checks'] ?? 1, array( 0, '0', false ), true ) ) {
+				$name   = '_wp_sqlite_pf_check';
+				$list[] = array( "CREATE TABLE $name (ok int)", array() );
+				$list[] = array( "CREATE TRIGGER {$name}_stop BEFORE INSERT ON $name WHEN NEW.ok = 0 BEGIN SELECT RAISE(ABORT, 'pf: a row has no parent'); END", array() );
+				foreach ( $new_keys as list( $parent, $columns ) ) {
+					$count  = count( $columns );
+					$marks  = implode( ', ', array_fill( 0, $count, '?' ) );
+					$list[] = array(
+						"INSERT INTO $name SELECT CASE WHEN EXISTS (SELECT 1 FROM pragma_foreign_key_check(?) AS v WHERE v.fkid IN (SELECT id FROM pragma_foreign_key_list(?) WHERE `table` = ? COLLATE NOCASE GROUP BY id HAVING count(*) = $count AND sum(lower(`from`) IN ($marks)) = $count)) THEN 0 ELSE 1 END",
+						array_merge( array( $name_after, $name_after, $parent ), $columns ),
+					);
+				}
+				$list[] = array( "DROP TABLE $name", array() );
 			}
 		}
 		try {
-			$this->connection->get_pdo()->run_list( array_merge( $guard, $list ), true, $table, $parent_off );
+			$this->connection->get_pdo()->run_list( array_merge( $guard, $list ), true, $table, $keys_off );
 		} catch ( PDOException $e ) {
 			if ( false !== strpos( $e->getMessage(), 'pf: the table changed' ) ) {
 				throw $this->pf_plan_lost();
@@ -382,22 +399,21 @@ patch(eng, [
     # A statement that runs below this one (a handler, a destructor) sees the database, not the plan.
     ("\t\t$this->pf_kept = null;\n\t\t$this->pf_list = null;\n\t\ttry {\n\t\t\treturn $this->pf_query( ...$args );\n",
      "\t\t$this->pf_kept = null;\n\t\t$this->pf_list = null;\n"
-     "\t\t$pf_plan       = array( $this->connection->pf_plan, $this->connection->pf_log, $this->connection->pf_near, $this->connection->pf_parent_off ); // pagefeather#5264\n"
+     "\t\t$pf_plan       = array( $this->connection->pf_plan, $this->connection->pf_log, $this->connection->pf_near ); // pagefeather#5264\n"
      "\t\t$this->connection->pf_plan = null;\n"
      "\t\ttry {\n\t\t\treturn $this->pf_query( ...$args );\n"),
     ("\t\t} finally {\n\t\t\tif ( null !== $outer ) {\n",
-     "\t\t} finally {\n\t\t\tlist( $this->connection->pf_plan, $this->connection->pf_log, $this->connection->pf_near, $this->connection->pf_parent_off ) = $pf_plan;\n\t\t\tif ( null !== $outer ) {\n"),
+     "\t\t} finally {\n\t\t\tlist( $this->connection->pf_plan, $this->connection->pf_log, $this->connection->pf_near ) = $pf_plan;\n\t\t\tif ( null !== $outer ) {\n"),
     # pagefeather#5274 refuses a CHANGE chain over foreign key columns where each statement commits by itself. A planned
     # statement is one batch.
     ("\t\t$each = $pdo instanceof D1_PDO && ! $pdo->takes_list();\n",
      "\t\t$each = $pdo instanceof D1_PDO && ! $pdo->takes_list() && null === $this->connection->pf_plan;\n"),
-    # D1 has foreign keys on, whatever the PRAGMA says. A Bunny batch turns them off itself: the plan notes that.
+    # D1 has foreign keys on, whatever the PRAGMA says. A planned Bunny batch turns them off itself.
     ("\t\t// Ask the database, not the backend's name: SQLite ignores the setting inside a transaction.\n\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = OFF' );\n\t\ttry {\n\t\t\t$held = $this->execute_sqlite_query( 'PRAGMA foreign_keys' )->fetchColumn();\n\t\t} finally {\n\t\t\t$this->execute_sqlite_query( 'PRAGMA foreign_keys = ON' );\n\t\t}\n",
      "\t\t// Ask the database, not the backend's name: SQLite ignores the setting inside a transaction.\n"
      "\t\t$held = $this->pf_takes_batch(); // pagefeather#5264: D1 ignores the setting\n"
      "\t\tif ( $held && $this->connection->get_pdo()->batch_keys_off() ) {\n"
      "\t\t\tif ( null !== $this->connection->pf_plan ) {\n"
-     "\t\t\t\t$this->connection->pf_parent_off = true;\n"
      "\t\t\t\treturn;\n"
      "\t\t\t}\n"
      "\t\t\t$held = false; // one statement at a time: ask, as below\n"

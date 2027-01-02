@@ -779,8 +779,8 @@ test('Bunny Database: a batch that fails at any step leaves the database as it w
 	await bunny(first, [ADD_W]);
 	const length = first.batches[0].length;
 	first.close();
-	// The last step is the ROLLBACK, which runs only after a failed step.
-	for (let fail = 0; fail < length - 1; fail++) {
+	// The last two steps are the ROLLBACK, which runs only after a failed step, and the keys on again.
+	for (let fail = 0; fail < length - 2; fail++) {
 		const o = await bunnySite();
 		const old = dump(o);
 		o.onStep = (at) => { if (at === fail) throw new Error('made to fail'); };
@@ -834,10 +834,65 @@ test('Bunny Database: a table that a key points to is changed, and the rows that
 		assert.equal(o.keys(), 1, create);
 		o.close();
 	}
-	// A table that no key points to keeps the keys on.
+	// A table that no key points to: the keys are off there too, as one statement at a time.
 	const o = await bunnySite();
 	await bunny(o, [ADD_W]);
-	assert.equal(o.batches[0][0].stmt.sql, 'BEGIN IMMEDIATE');
+	assert.equal(o.batches[0][0].stmt.sql, 'PRAGMA foreign_keys = OFF');
+	assert.equal(o.keys(), 1);
+	o.close();
+});
+
+// A row that no key check let in: as another request, or as an import with FOREIGN_KEY_CHECKS = 0.
+const unchecked = (o, sql) => { o.d.exec('PRAGMA foreign_keys = OFF'); o.d.exec(sql); o.d.exec('PRAGMA foreign_keys = ON'); };
+const G = ['CREATE TABLE g (id int PRIMARY KEY)', 'INSERT INTO g VALUES (1)'];
+const H = 'CREATE TABLE h (id int PRIMARY KEY, gid int, oid int)';
+const HK = 'CREATE TABLE hk (id int PRIMARY KEY, hid int, CONSTRAINT hh FOREIGN KEY (hid) REFERENCES h (id))';
+const OLD = 'CREATE TABLE h (id int PRIMARY KEY, gid int, oid int, CONSTRAINT ho FOREIGN KEY (oid) REFERENCES g (id))';
+const NEW_KEY = 'ALTER TABLE h ADD CONSTRAINT hg FOREIGN KEY (gid) REFERENCES g (id)';
+const OFF = 'SET FOREIGN_KEY_CHECKS = 0';
+
+test('Bunny Database: a row with no parent stops the batch only where it stops the statements one by one', { skip }, async () => {
+	const cases = {
+		'checks off, a new key, no key points to the table': [[...G, H], 'INSERT INTO h VALUES (1, 99, NULL)', [OFF, NEW_KEY]],
+		'checks off, a new key, a key points to the table': [[...G, H, HK], 'INSERT INTO h VALUES (1, 99, NULL)', [OFF, NEW_KEY]],
+		'a later ADD COLUMN': [[...G, OLD], 'INSERT INTO h VALUES (1, NULL, 99)', ['ALTER TABLE h ADD COLUMN w int']],
+		'a good new key, and a row with no parent under an older key': [[...G, OLD], 'INSERT INTO h VALUES (1, 1, 99)', [NEW_KEY]],
+		'the same, on a table that a key points to': [[...G, OLD, HK], 'INSERT INTO h VALUES (1, 1, 99)', [NEW_KEY]],
+	};
+	for (const [name, [setup, row, statements]] of Object.entries(cases)) {
+		const one = await bunnySite(setup);
+		unchecked(one, row);
+		const plain = await bunny(one, statements, 'plain');
+		const two = await bunnySite(setup);
+		unchecked(two, row);
+		const batch = await bunny(two, statements);
+		assert.ok(plain.results.every((r) => r.ok), name + ': ' + JSON.stringify(plain.results));
+		assert.deepEqual(batch.results, plain.results, name);
+		assert.deepEqual(dump(two), dump(one), name);
+		assert.equal(two.batches.length, 1, name);
+		assert.equal(two.keys(), 1, name);
+		one.close();
+		two.close();
+	}
+});
+
+test('Bunny Database: a row with no parent under a new key, before or after the first check, gives error 1452', { skip }, async () => {
+	const early = await bunnySite([...G, H]);
+	unchecked(early, 'INSERT INTO h VALUES (1, 99, NULL)');
+	let old = dump(early);
+	let r = await bunny(early, [NEW_KEY]);
+	assert.equal(r.results[0].info[1][1], 1452, r.results[0].error);
+	assert.deepEqual(dump(early), old);
+	early.close();
+
+	// Two new keys. Only the second gets a row with no parent, after the first check.
+	const o = await bunnySite([...G, H]);
+	o.before = () => { unchecked(o, 'INSERT INTO h VALUES (1, 1, 99)'); old = dump(o); };
+	r = await bunny(o, [NEW_KEY + ', ADD CONSTRAINT ho FOREIGN KEY (oid) REFERENCES g (id)']);
+	assert.equal(r.results[0].info[1][1], 1452, r.results[0].error);
+	assert.equal(o.batches.length, 1);
+	assert.deepEqual(dump(o), old);
+	assert.equal(o.keys(), 1);
 	o.close();
 });
 

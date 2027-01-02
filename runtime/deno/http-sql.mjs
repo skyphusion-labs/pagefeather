@@ -171,7 +171,7 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 
 	// pagefeather#5264: the writes of one ALTER TABLE, as one Hrana batch. Each step runs only after a good step before it.
 	// BEGIN and COMMIT as plain `execute` requests do not do: the requests after an error still run, and COMMIT saves them.
-	async function runList({ list, parentOff }) {
+	async function runList({ list, turnKeysOff }) {
 		schema?.invalidate();
 		// As MySQL, a table change commits first. Inside a transaction, foreign keys cannot be turned off.
 		try {
@@ -183,15 +183,15 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 		const steps = [];
 		const ok = (step) => ({ type: 'ok', step });
 		const add = (sql, args = [], condition) => steps.push({ stmt: { sql, args }, ...(condition && { condition }) });
-		if (parentOff) add(foreignKeysOff);
+		if (turnKeysOff) add(foreignKeysOff);
 		const begin = steps.length;
-		add('BEGIN IMMEDIATE', [], parentOff ? ok(0) : undefined);
+		add('BEGIN IMMEDIATE', [], turnKeysOff ? ok(0) : undefined);
 		for (const { sql, params } of list) add(sql, params.map(argument), ok(steps.length - 1));
 		const commit = steps.length;
 		add('COMMIT', [], ok(commit - 1));
 		const rollback = steps.length;
 		add('ROLLBACK', [], { type: 'and', conds: [ok(begin), { type: 'not', cond: ok(commit) }] });
-		if (parentOff) add(foreignKeysOn);
+		if (turnKeysOff) add(foreignKeysOn);
 
 		let done;
 		let errors;
@@ -205,7 +205,7 @@ function connectHttpSql(url, fetcher, { prefetchSchema = false, prefetchDriverVe
 			throw new Error(unknownResult + ': ' + error.message);
 		}
 		// A stream that can be inside the transaction, or can have the keys off, takes no further statement.
-		if (errors[rollback] || (parentOff && !done.at(-1))) failure ||= new Error('The SQL session could not be restored');
+		if (errors[rollback] || (turnKeysOff && !done.at(-1))) failure ||= new Error('The SQL session could not be restored');
 		if (done[commit]) return { ok: true };
 		const at = errors.findIndex(Boolean);
 		if (at === -1) {

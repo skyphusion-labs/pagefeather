@@ -393,7 +393,7 @@ const list = [{ sql: 'A', params: [1] }, { sql: 'B', params: [] }];
 test('a Bunny list is one batch whose steps each need the step before, after a commit of an open transaction', async () => {
 	const { client, calls, send } = batchEndpoint(allGood);
 	await send({ txn: { op: 'begin' } });
-	assert.deepEqual(await send({ list, parentOff: true }), { ok: true });
+	assert.deepEqual(await send({ list, turnKeysOff: true }), { ok: true });
 	assert.deepEqual(calls.slice(0, 2).map((r) => r[0].stmt.sql), ['BEGIN IMMEDIATE', 'COMMIT']);
 	const ok = (step) => ({ type: 'ok', step });
 	const step = (sql, condition, args = []) => ({ stmt: { sql, args }, ...(condition && { condition }) });

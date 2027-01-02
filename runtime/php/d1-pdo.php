@@ -246,9 +246,9 @@ class D1_PDO extends PDO {
 	 * @param array  $list    Pairs of SQL and positional parameters.
 	 * @param bool   $rebuild The list rebuilds a table: no foreign key action may run.
 	 * @param string $table   The rebuilt table, for the foreign key check.
-	 * @param bool   $parent_off A Bunny batch turns foreign keys off: a key points to the table (pagefeather#5264).
+	 * @param bool   $turn_keys_off The Bunny batch turns foreign keys off, as a rebuild does there (pagefeather#5264).
 	 */
-	public function run_list( array $list, $rebuild, $table, $parent_off = false ) {
+	public function run_list( array $list, $rebuild, $table, $turn_keys_off = false ) {
 		$this->catalog_undone = false;
 		$send = array();
 		$pdo  = $this;
@@ -294,7 +294,7 @@ class D1_PDO extends PDO {
 						// From inside an unfinished table change: a refusal must not undo what that change wrote.
 						'nested'  => self::inside_a_statement(),
 						'keysOff' => $this->keys_off,
-					) + ( $parent_off ? array( 'parentOff' => true ) : array() )
+					) + ( $turn_keys_off ? array( 'turnKeysOff' => true ) : array() )
 				)
 			),
 			true
