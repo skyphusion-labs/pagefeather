@@ -165,5 +165,9 @@ manifest. That manifest comes from the same HTTPS server as the base archive.
 
 PR #5357 records a paid run of the initial scripts. Linux reached ready on its
 first boot. The FreeBSD script reached ready in a clean jail on the same VPS
-after three fixes. A fresh Terraform instance with the final FreeBSD script
-has not been tested. Record each later run, its result, and teardown separately.
+after three fixes. The fresh replacement pair at PR #5377 head `ddec11b6`
+reached unattended `ready` on both hosts, passed the two-path local smoke,
+and was destroyed with API readback. The [#5358 run record](https://github.com/skyphusion-labs/pagefeather/issues/5358)
+has the exact results and limits. This PR adds FreeBSD PHP `zlib`; its effect
+still needs a fresh live boot before a controlled comparison. The
+[comparison plan](comparison-plan.md) sets the next gates.

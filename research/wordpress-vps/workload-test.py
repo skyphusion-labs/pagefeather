@@ -50,7 +50,7 @@ class BootRenderTest(unittest.TestCase):
             "php83-ctype", "php83-dom", "php83-fileinfo", "php83-filter",
             "php83-iconv", "php83-posix", "php83-session", "php83-simplexml",
             "php83-tokenizer", "php83-xmlreader", "php83-xmlwriter",
-            "php83-sodium",
+            "php83-sodium", "php83-zlib",
         }
         self.assertFalse(required - installed, required - installed)
         self.assertIn('chmod 644 "$JAIL_ROOT/etc/resolv.conf"', boot)

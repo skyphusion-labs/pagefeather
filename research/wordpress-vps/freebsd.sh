@@ -66,7 +66,7 @@ ASSUME_ALWAYS_YES=yes pkg -j pfstock install -y nginx php83 php83-mysqli php83-m
   php83-curl php83-gd php83-zip php83-xml php83-phar php83-opcache \
   php83-ctype php83-dom php83-fileinfo php83-filter php83-iconv \
   php83-posix php83-session php83-simplexml php83-tokenizer \
-  php83-xmlreader php83-xmlwriter php83-sodium \
+  php83-xmlreader php83-xmlwriter php83-sodium php83-zlib \
   mariadb114-server mariadb114-client python311 unzip
 jexec -U www pfstock /bin/sh -c 'test -r /etc/resolv.conf'
 jexec -U www pfstock /usr/bin/getent hosts api.wordpress.org >/dev/null
