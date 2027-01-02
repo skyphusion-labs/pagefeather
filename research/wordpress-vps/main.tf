@@ -1,5 +1,5 @@
 locals {
-  workload_b64 = filebase64("${path.module}/workload.py")
+  workload_b64 = filebase64("${path.module}/boot-smoke.py")
   linux_boot = replace(file("${path.module}/linux.sh"), "# WORKLOAD_INSTALL", <<-SCRIPT
     printf '%s' '${local.workload_b64}' | base64 -d > /opt/pf-stock-wp/workload.py
     chmod 755 /opt/pf-stock-wp/workload.py

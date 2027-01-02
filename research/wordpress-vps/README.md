@@ -131,7 +131,12 @@ python3 research/wordpress-vps/workload.py --target pagefeather \
 ```
 
 The current Terraform firewall and loopback listeners do not provide that
-client access. The embedded script is usable for local smoke runs now; a
+client access. Terraform embeds `boot-smoke.py` for local smoke runs now; the
+full `workload.py` belongs on the separate load client. This keeps the tested
+boot payload at its prior size. Vultr's published Terraform and API references
+describe base64 encoding for startup scripts and user data but do not state a
+maximum payload size; check the provider limit before changing the embedded
+script. A
 separate private load-client path is required for a controlled cross-host
 comparison. Match content, active plugins, cache state, TLS path, client
 distance, warmup and request rate before comparing numbers. Docker, FreeBSD
@@ -142,6 +147,62 @@ response or a non-JSON REST answer makes the command fail. The two paths
 are anonymous reads only. They do not establish checkout, admin, cache-cold,
 or write performance. Save client CPU load and target resource use with each
 comparison result.
+
+## First comparison client
+
+The plan in [comparison-plan.md](comparison-plan.md) starts with anonymous
+HTML warm, anonymous HTML bypass and REST reads. `workload.py` has a timed
+mode for these three cells. It sends `?pfbench=<run-id>` for warm HTML and
+`?nocache=<run-id>` for bypass HTML. Use a new run ID for each cell, and verify
+the Pagefeather cache state with guest response headers before measuring.
+The REST path has no page copy. This client does not implement signed-in,
+admin, write or cold-load cells.
+
+For each target, first obtain the expected SHA-256 of that target's exact
+response bytes from the verified fixture. The fixture comparison normalizes
+host-specific URLs, but the client hash checks the raw response it receives.
+Use the same profile, duration, concurrency and arrival rate on every target.
+These examples name an unreachable test hostname:
+
+```sh
+python3 research/wordpress-vps/workload.py --target stock-linux \
+  --base-url https://stock.example.invalid --profile html-warm \
+  --run-id trial-001 --expect-body-sha256 "$EXPECTED_SHA256" \
+  --duration 120 --warmup-seconds 60 --concurrency 8 \
+  --access-client-id-file "$ACCESS_ID_FILE" \
+  --access-client-secret-file "$ACCESS_SECRET_FILE" >warm.json
+
+python3 research/wordpress-vps/workload.py --target stock-linux \
+  --base-url https://stock.example.invalid --profile html-bypass \
+  --run-id trial-002 --expect-body-sha256 "$EXPECTED_SHA256" \
+  --duration 120 --warmup-seconds 60 --concurrency 8 \
+  --arrival-rate 5 --access-client-id-file "$ACCESS_ID_FILE" \
+  --access-client-secret-file "$ACCESS_SECRET_FILE" >bypass-rate.json
+```
+
+Use `--profile rest` for `/wp-json/wp/v2/posts`; it needs no run ID. Use
+`--target pagefeather` without Access files for the edge target. Credential
+files must be owned by the current user, have no group or other permissions,
+and contain one nonempty token each. The JSON never includes the target URL or
+Access token values. Keep the target URL and credentials in the private run
+record.
+
+Without `--arrival-rate`, timed mode is a closed loop: each client worker
+starts its next request after the prior answer. `--arrival-rate` instead
+schedules requests at a fixed rate and records requests dropped when its
+bounded client queue fills. Its reported latency starts at the scheduled
+arrival, so it includes time waiting for a client worker. Request-start
+latency is also retained. Warmup and measurement share worker connections;
+the result counts new connections. Both modes record successful and
+all-attempt latency, guest cache-status counts, missing and distinct render
+stamps, body hashes and failure counts. For Pagefeather, warm HTML must show
+either guest HIT on every request or one stable render stamp; bypass HTML must
+show no HIT and more than one render stamp. A failed warmup reports its
+status, error and dropped counts. A measured cell stops after 50 consecutive
+failed requests and writes the reason. p99 is null until that latency
+distribution has at least 1,000 samples. Any failed or dropped request, or a
+failed Pagefeather cache check, makes the command exit 1 after writing JSON.
+The timed JSON is schema 2; the small boot smoke keeps schema 1.
 
 ## Teardown
 
