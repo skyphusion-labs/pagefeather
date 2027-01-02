@@ -25,7 +25,7 @@ const patches = [...readFileSync(here('../build.sh'), 'utf8').matchAll(/^python3
 
 let work;
 let driver;
-let older; // the driver with every patch but this one: it leaves what a change left before the repair
+let older; // the driver from before the repair: it leaves what a change left then
 before(() => {
 	if (skip) return;
 	work = mkdtempSync(join(tmpdir(), 'duplicate-rows-'));
@@ -37,7 +37,8 @@ before(() => {
 		return dir;
 	};
 	driver = make('patched', patches);
-	older = make('older', patches.filter((p) => p !== 'patch-unique-keys.py'));
+	// patch-not-null.py refuses a NULL that the older driver took, so the older driver is without it too.
+	older = make('older', patches.filter((p) => p !== 'patch-unique-keys.py' && p !== 'patch-not-null.py'));
 });
 after(() => { if (work) rmSync(work, { recursive: true, force: true }); });
 
