@@ -968,7 +968,9 @@ These are different from MySQL:
 - A collation name is checked for its character set only. For example, `latin1_nope` is accepted.
 - `CONVERT TO` does not make a `TEXT` column larger, and does not check the length of a key.
 - A table that was made before this repair keeps its old record. There, a column can show `utf8mb4_0900_ai_ci` although it named no collation.
-- `SHOW CREATE TABLE` does not name `utf8mb4_0900_ai_ci` on a column of a table with another `utf8mb4` collation.
+- `SHOW CREATE TABLE` names each column collation that ends in `_bin` or `_cs`, with one exception. It names another column collation only when it differs from the collation of the table.
+- The exception: when a foreign key points at just the columns of the primary key, it does not name such a collation that is the same as that of the table, and the key ignores the case in a table that you make from the text.
+- Apart from that, it does not name two collations on a column: a collation without `_bin` or `_cs` that is the same as that of the table, and `utf8mb4_0900_ai_ci` on a column of a `utf8mb4` table. Each of them ignores the case of the letters here. When you make the table again from this text, the column takes the collation of the table. The exception is a column of a primary key that is an index of its own, in a `_bin` or `_cs` table: that column stays `utf8mb4_0900_ai_ci`. In a `_bin` table, the record of another `utf8mb4_0900_ai_ci` column then shows the `_bin` collation. This database still ignores the case there, but MySQL does not.
 
 ### Tables that were made before this repair
 
