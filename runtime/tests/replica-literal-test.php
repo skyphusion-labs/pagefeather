@@ -2,7 +2,7 @@
 // Offline comparison with native SQLite. Run both with and without the reader flag.
 if ( 'reader' === $argv[1] ) define( 'PF_SQLITE_READER', true );
 function skyphusion_worker_call( $message ) { throw new RuntimeException( 'bridge' ); }
-require __DIR__ . '/../../runtime/php/d1-pdo.php';
+require __DIR__ . '/../php/d1-pdo.php';
 $native = new PDO( 'sqlite::memory:' );
 $reader = new D1_PDO();
 foreach ( array( "SELECT 'NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO'", "SELECT 'STRICT_TRANS_TABLES' AS `@@SESSION.sql_mode`",

@@ -1440,8 +1440,8 @@ jobs:
       - name: experimental SQLite reader copies and PHP memory gate (issue #3793)
         run: |
           node --test $NODE_TEST_LIMIT runtime/tests/replica.test.mjs runtime/tests/isolate-php-gate.test.mjs runtime/tests/alarm-driver-gate.test.mjs
-          php research/replica/literal-test.php reader
-          php research/replica/literal-test.php primary
+          php runtime/tests/replica-literal-test.php reader
+          php runtime/tests/replica-literal-test.php primary
           php runtime/tests/woo-step-log-test.php on
           php runtime/tests/woo-step-log-test.php off
       - name: the placement probe is off by default, key-gated, and never stored (issue #1277)
