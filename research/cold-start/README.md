@@ -153,6 +153,7 @@ On b-dosql the object's clock also moves only at I/O, such as a pack fetch. A co
 | File | What it does |
 | --- | --- |
 | `entry-b.mjs`, `entry-a.mjs`, `wrap.mjs` | The product's own entry with each invocation marked: which upload answered (the nonce), and the request number in its isolate. They add one header and one log line to a request that carries `x-perf-id` and the operator token, and nothing to other requests. Use them on a throwaway site only |
+| `copies.py` | Reads the copy check: how far apart six identical copies are, and if it lasts. Files only |
 | `runner.mjs config` | Copies a rendered deploy config and points `main` at the test entry. Files only |
 | `runner.mjs plan` | Prints the uploads, samples and waiting time of a cell |
 | `runner.mjs run` | Takes the samples of one page, both copies and all kinds, in one slot. It works on sites that exist, and it creates and deletes none |
@@ -199,6 +200,25 @@ Those requests ran under load, so a quiet site may vary less.
 **Decided.** The limit stays at 10%. Each page and copy gets 200 warm samples. The cold number comes from a pilot, and is never below 36.
 
 How the pilot sets it: take 20 cold samples of each kind on the front page of one copy. Draw two sets from them at random, 3,000 times, at 36, 72 and 108 samples. Use the smallest size where the two medians differ by more than 10% in at most 5% of the draws. If 108 is not enough, stop and ask the maintainer. The pilot's samples are not used in a result. 20 samples give only a rough view of the spread.
+
+### Copy check before the pilot
+
+**Why.** In the first hosted trial, two identical copies were 24% to 52% apart on the WordPress pages, always in the same direction (#5346). More samples do not make a difference smaller when it belongs to the copy. The pilot uses one copy, so it cannot see it. This check comes before the pilot. It does not change the noise limit. The maintainer decides what follows from it.
+
+**Questions.** How far apart are identical copies? Does the same copy stay slow some hours later?
+
+**Method.** Six copies of cell 1 (b-dosql, plain WordPress), from one build, with the same settings. Front page only. Two rounds, at least 4 hours apart, on the same sites. Each round is six runs of `runner.mjs` with `--purpose trial`, on these pairs in this order: 1-2, 3-4, 5-6, 1-4, 3-6, 5-2. So each copy is in two runs, with two different partners and at two different times. One request at a time.
+
+**Sample.** In each round, 6 new-isolate, 6 quiet-object and 6 warm samples per copy.
+
+**Reading, decided before the first sample.** `copies.py` does it, for client time and for CPU time:
+
+- The copies differ if random labels spread their mean ranks as much as the real labels do in under 5% of 10,000 draws. The tool also gives the widest difference between two copies, and how many of the 15 pairs are more than 10% apart.
+- A copy keeps its place if the rank correlation of the copy medians between the two rounds is 0.829 or more. That is the 5% limit for six copies, one-sided.
+- There are six numbers per round, so one of them under 5% alone is weak evidence. The CPU time of the two cold kinds is the main one.
+- A run that stops is thrown away and done again one time. If it stops again, the round has no result. A sample that ran twice or does not join its logs is left out and counted. A copy with fewer than 5 samples of a kind left gives no result.
+
+**What it cannot show.** The cause. Nothing in the logs names the machine. Six copies give only a rough view of how common a slow copy is. Samples of one copy in one run are close in time, so they are not fully independent, and the 5% figure is too kind. It says nothing about WooCommerce or approach A.
 
 **Pass.** Named parts explain at least 80% of the gap.
 
