@@ -144,6 +144,8 @@ const REFUSED = {
 	'a spatial column, CHANGE to NOT NULL over a NULL': [STRICT, one('polygon', 'NULL'), 'ALTER TABLE z CHANGE v w polygon NOT NULL', /1138 Invalid use of NULL value/],
 	'MODIFY ... PRIMARY KEY over a NULL, not strict': [LOOSE, ['CREATE TABLE z (id int NOT NULL, a int)', 'INSERT INTO z VALUES (1, NULL), (2, NULL)'],
 		'ALTER TABLE z MODIFY a int PRIMARY KEY', /1138 Invalid use of NULL value/],
+	'two rows, a new NOT NULL column with ADD UNIQUE KEY': [STRICT, Z, 'ALTER TABLE z ADD COLUMN e int NOT NULL, ADD UNIQUE KEY (e)', /1062 /],
+	'two rows, a new NOT NULL UNIQUE column, not strict': [LOOSE, Z, 'ALTER TABLE z ADD COLUMN e int NOT NULL UNIQUE', /1062 /],
 };
 
 // Point 1: one value in place of each NULL would make rows equal in a unique key. [setup, statement, an INSERT that the key refuses after]
@@ -217,6 +219,8 @@ const TAKEN = {
 	'a new spatial column on an empty table': [STRICT, [Z[0]], 'ALTER TABLE z ADD COLUMN e point NOT NULL', ['SELECT * FROM z'], [[]]],
 	'a NULL in a column with a key that is not unique': [LOOSE, ['CREATE TABLE t (id int NOT NULL, a int, PRIMARY KEY (id), KEY k (a))', 'INSERT INTO t VALUES (1, NULL), (2, NULL)'],
 		'ALTER TABLE t MODIFY a int NOT NULL', ['SELECT a FROM t'], [[['0'], ['0']]]],
+	'one row, a new NOT NULL column with ADD UNIQUE KEY': [STRICT, one('int', '1'), 'ALTER TABLE z ADD COLUMN e int NOT NULL, ADD UNIQUE KEY (e)', ['SELECT e FROM z'], [[['0']]]],
+	'one row, a new NOT NULL UNIQUE column': [LOOSE, one('int', '1'), 'ALTER TABLE z ADD COLUMN e int NOT NULL UNIQUE', ['SELECT e FROM z'], [[['0']]]],
 	'a unique column with no NULL': [LOOSE, KEYED('int', '(1, 1), (2, 2)'), 'ALTER TABLE t MODIFY a int NOT NULL', ['SELECT a FROM t ORDER BY a'], [[['1'], ['2']]]],
 };
 
