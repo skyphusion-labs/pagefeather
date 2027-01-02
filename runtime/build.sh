@@ -193,6 +193,8 @@ python3 php/patch-leftover-copies.py "$wp/wp-content/plugins/sqlite-database-int
 python3 php/patch-unique-keys.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5282: a generated column is refused. After the other patches.
 python3 php/patch-generated.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
+# pagefeather#5302: a key finds its column in any letter case. All its texts are texts of the pinned driver.
+python3 php/patch-key-case.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 # pagefeather#5194: SET FOREIGN_KEY_CHECKS = 0.
 python3 php/patch-fk-checks.py "$wp/wp-content/plugins/sqlite-database-integration/wp-includes/database/sqlite/class-wp-mysql-on-sqlite.php"
 fi
