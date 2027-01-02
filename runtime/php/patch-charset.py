@@ -127,8 +127,9 @@ REFUSALS = r"""	/** pagefeather#5188: the errors of MySQL for the character set 
 		// written; SQLite points each key at the table here.
 		$rows = $this->execute_sqlite_query(
 			sprintf(
-				'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE',
-				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
+				'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND %s',
+				$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) ),
+				$this->information_schema_builder->pf_live_key_rows( false )
 			),
 			array( $this->get_saved_db_name(), $table )
 		)->fetchAll( PDO::FETCH_NUM );
@@ -670,8 +671,9 @@ SHOW_NEW = """			$sql .= ' ' . $column['COLUMN_TYPE'];
 				// word as written; SQLite points each key at the table here.
 				$pf_rows = ! $pf_key ? array() : $this->execute_sqlite_query(
 					sprintf(
-						'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE',
-						$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $table_is_temporary, 'key_column_usage' ) )
+						'SELECT table_name, constraint_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND %s',
+						$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( $table_is_temporary, 'key_column_usage' ) ),
+						$this->information_schema_builder->pf_live_key_rows( $table_is_temporary )
 					),
 					array( $database, $table_name )
 				)->fetchAll( PDO::FETCH_NUM );

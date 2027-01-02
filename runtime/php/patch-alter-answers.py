@@ -231,8 +231,9 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 		if ( $drops && ! $temporary ) {
 			$keys = $this->execute_sqlite_query(
 				sprintf(
-					'SELECT table_name, constraint_name, column_name, referenced_table_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ( table_name = ? COLLATE NOCASE OR referenced_table_name = ? COLLATE NOCASE )',
-					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
+					'SELECT table_name, constraint_name, column_name, referenced_table_name, referenced_column_name FROM %s WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ( table_name = ? COLLATE NOCASE OR referenced_table_name = ? COLLATE NOCASE ) AND %s',
+					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) ),
+					$this->information_schema_builder->pf_live_key_rows( false ) // pagefeather#5354
 				),
 				array( $this->get_saved_db_name( $database ), $table, $table )
 			)->fetchAll( PDO::FETCH_NUM );
@@ -443,8 +444,9 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 			// of the child, because a key can name its database and the record keeps that word as written.
 			$child = $temporary ? false : $this->execute_sqlite_query(
 				sprintf(
-					'SELECT table_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE LIMIT 1',
-					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
+					'SELECT table_name FROM %s WHERE table_schema = ? AND referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE AND %s LIMIT 1',
+					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) ),
+					$this->information_schema_builder->pf_live_key_rows( false )
 				),
 				array( $this->get_saved_db_name( $database ), $table, $old )
 			)->fetchColumn();
@@ -473,8 +475,9 @@ AROUND = r"""	/** pagefeather#5188: the lower case names of the columns that the
 			$saved = $this->get_saved_db_name( $database );
 			$used  = false !== $this->execute_sqlite_query(
 				sprintf(
-					'SELECT 1 FROM %s WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ( ( table_name = ? COLLATE NOCASE AND column_name = ? COLLATE NOCASE ) OR ( referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE ) ) LIMIT 1',
-					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) )
+					'SELECT 1 FROM %s WHERE table_schema = ? AND referenced_table_name IS NOT NULL AND ( ( table_name = ? COLLATE NOCASE AND column_name = ? COLLATE NOCASE ) OR ( referenced_table_name = ? COLLATE NOCASE AND referenced_column_name = ? COLLATE NOCASE ) ) AND %s LIMIT 1',
+					$this->quote_sqlite_identifier( $this->information_schema_builder->get_table_name( false, 'key_column_usage' ) ),
+					$this->information_schema_builder->pf_live_key_rows( false )
 				),
 				array( $saved, $table, $name, $table, $name )
 			)->fetchColumn();

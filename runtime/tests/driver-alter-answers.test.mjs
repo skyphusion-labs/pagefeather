@@ -757,6 +757,80 @@ for (const mode of ['list', 'plain']) {
 	}
 }
 
+// pagefeather#5354: DROP FOREIGN KEY removes the key_column_usage rows also when the key names its database. A database
+// that dropped such a key before holds a row with no FOREIGN KEY row, and no check counts it.
+const GONE_SETUP = (parent, childKeys = '') => [
+	'CREATE TABLE p (name varchar(20) NOT NULL, id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (name), UNIQUE KEY id (id))',
+	`CREATE TABLE c (id int NOT NULL PRIMARY KEY, n varchar(20), v int, ${childKeys}CONSTRAINT f FOREIGN KEY (n) REFERENCES ${parent} (name))`,
+	"INSERT INTO p (name) VALUES ('1')", "INSERT INTO c VALUES (1, '1', 1)",
+];
+const GONE_AFTER = [
+	'ALTER TABLE p RENAME COLUMN name TO nm',
+	'ALTER TABLE p MODIFY name varchar(20) COLLATE utf8mb4_bin NOT NULL',
+	'ALTER TABLE p MODIFY name int NOT NULL',
+	'ALTER TABLE c DROP COLUMN n',
+	'ALTER TABLE p DROP PRIMARY KEY',
+	'ALTER TABLE p DROP PRIMARY KEY, DROP COLUMN name',
+	'SHOW CREATE TABLE p',
+	'SHOW CREATE TABLE c',
+	'DROP TABLE p',
+	'DROP TABLE c, p',
+];
+const AGAIN = (parent) => `CREATE TABLE c2 (id int NOT NULL PRIMARY KEY, n varchar(20), CONSTRAINT f FOREIGN KEY (n) REFERENCES ${parent} (name))`;
+const KCU = '_wp_sqlite_mysql_information_schema_key_column_usage';
+const usageRows = (o) => o.d.prepare(`SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME FROM ${KCU} ORDER BY 1, 2, 3, 4`).all().map((r) => Object.values(r).join(' ')).sort();
+const pointers = (o) => usageRows(o).filter((r) => !r.endsWith(' '));
+for (const mode of ['list', 'plain']) {
+	for (const drop of ['DROP FOREIGN KEY f', 'DROP CONSTRAINT f']) {
+		test(`a dropped foreign key that names its database leaves no row: ${drop} (${mode})`, { skip, timeout: 600000 }, async () => {
+			for (const action of [...GONE_AFTER, null]) {
+				const answers = [];
+				for (const parent of ['p', 'wp.p', 'WP.p']) {
+					const o = openObject(mode === 'plain');
+					ok(await run(mode, o, [...GONE_SETUP(parent), `ALTER TABLE c ${drop}`]));
+					assert.deepEqual(pointers(o).filter((r) => r.startsWith('c ')), [], parent);
+					const [a] = await run(mode, o, [action ?? AGAIN(parent)]);
+					assert.ok(Array.isArray(a), `${action} ${parent}: ${a}`);
+					answers.push({ a, rows: usageRows(o) });
+				}
+				assert.deepEqual(answers.slice(1), [answers[0], answers[0]], String(action));
+			}
+		});
+	}
+	test(`DROP FOREIGN KEY keeps the key rows of a UNIQUE key of the same name and column, and of a key to itself (${mode})`, { skip, timeout: 120000 }, async () => {
+		for (const parent of ['p', 'wp.p']) {
+			const o = openObject(mode === 'plain');
+			ok(await run(mode, o, [...GONE_SETUP(parent, 'UNIQUE KEY f (n), '), 'ALTER TABLE c DROP FOREIGN KEY f']));
+			assert.deepEqual(usageRows(o).filter((r) => r.startsWith('c ')), ['c PRIMARY id ', 'c f n '].sort(), parent);
+		}
+		for (const self of ['s', 'wp.s']) {
+			const o = openObject(mode === 'plain');
+			ok(await run(mode, o, [`CREATE TABLE s (id int NOT NULL PRIMARY KEY, k int NOT NULL, up int, UNIQUE KEY k (k), UNIQUE KEY up (up), CONSTRAINT f FOREIGN KEY (up) REFERENCES ${self} (k))`, 'ALTER TABLE s DROP FOREIGN KEY f']));
+			assert.deepEqual(usageRows(o), ['s PRIMARY id ', 's k k ', 's up up '].sort(), self);
+			ok(await run(mode, o, ['ALTER TABLE s DROP COLUMN up']));
+		}
+	});
+	test(`a row that an earlier DROP FOREIGN KEY left is counted by no check (${mode})`, { skip, timeout: 600000 }, async () => {
+		for (const action of GONE_AFTER) {
+			const answers = [];
+			for (const stale of [false, true]) {
+				const o = openObject(mode === 'plain');
+				ok(await run(mode, o, GONE_SETUP('wp.p')));
+				const left = o.d.prepare(`SELECT * FROM ${KCU} WHERE REFERENCED_TABLE_NAME IS NOT NULL`).all();
+				assert.deepEqual(left.map((r) => r.REFERENCED_TABLE_SCHEMA), ['wp']);
+				ok(await run(mode, o, ['ALTER TABLE c DROP FOREIGN KEY f']));
+				if (stale) {
+					for (const r of left) o.d.prepare(`INSERT INTO ${KCU} VALUES (${Object.keys(r).map(() => '?').join(', ')})`).run(...Object.values(r));
+				}
+				const [a] = await run(mode, o, [action]);
+				assert.ok(Array.isArray(a), `${action} stale=${stale}: ${a}`);
+				answers.push(a);
+			}
+			assert.deepEqual(answers[1], answers[0], action);
+		}
+	});
+}
+
 // A new foreign key that points at a primary key of its own which keeps the case already.
 const CASED_P = (column = '', options = '') => `CREATE TABLE p (name varchar(20)${column} NOT NULL, id int NOT NULL)${options}`;
 const CASED_KEYS = ['ALTER TABLE p ADD PRIMARY KEY (name), ADD UNIQUE KEY id (id)', 'ALTER TABLE p MODIFY id int NOT NULL AUTO_INCREMENT'];

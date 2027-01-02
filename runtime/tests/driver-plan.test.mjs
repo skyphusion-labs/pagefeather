@@ -654,6 +654,27 @@ for (const [label, table, setup, alter, refused] of [
 	});
 }
 
+// pagefeather#5354: DROP FOREIGN KEY of such a key leaves no row, and a row that an earlier one left counts in no check.
+for (const stale of [false, true]) {
+	test(`a dropped foreign key that names its database stops no ALTER TABLE (batch${stale ? ', with the row of an earlier DROP' : ''}, #5354)`, { skip, timeout: 120000 }, async () => {
+		for (const alter of ['ALTER TABLE kp RENAME COLUMN name TO nm', 'ALTER TABLE kp MODIFY name varchar(20) COLLATE utf8mb4_bin NOT NULL', 'ALTER TABLE kc DROP COLUMN n', 'ALTER TABLE kp DROP PRIMARY KEY']) {
+			const o = await site(NAMED_KP('wp.kp'));
+			const table = '_wp_sqlite_mysql_information_schema_key_column_usage';
+			const left = o.d.prepare(`SELECT * FROM ${table} WHERE TABLE_NAME = 'kc' AND REFERENCED_TABLE_NAME IS NOT NULL`).all();
+			assert.equal(left.length, 1);
+			const name = left[0].CONSTRAINT_NAME;
+			assert.equal((await run(o, [`ALTER TABLE kc DROP FOREIGN KEY ${name}`])).results[0].ok, true);
+			assert.deepEqual(o.d.prepare(`SELECT * FROM ${table} WHERE TABLE_NAME = 'kc' AND REFERENCED_TABLE_NAME IS NOT NULL`).all(), []);
+			if (stale) {
+				o.d.prepare(`INSERT INTO ${table} VALUES (${Object.keys(left[0]).map(() => '?').join(', ')})`).run(...Object.values(left[0]));
+			}
+			const r = await run(o, [alter]);
+			assert.equal(r.results[0].ok, true, `${alter}: ${r.results[0].error}`);
+			o.close();
+		}
+	});
+}
+
 test('the key rows of a renamed column go into the batch after the writes of the record (#5274)', { skip }, async () => {
 	// A name on the way in `statistics`, as a stopped RENAME INDEX leaves it: a key row without a partner stays.
 	for (const moving of [false, true]) {
