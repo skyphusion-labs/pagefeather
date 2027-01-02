@@ -139,7 +139,7 @@ GRANT ALL PRIVILEGES ON wordpress.* TO 'wp'@'localhost';
 FLUSH PRIVILEGES;
 SQL
 
-jexec pfstock service php-fpm start
+jexec pfstock service php_fpm start
 jexec pfstock service nginx start
 jexec pfstock /usr/local/bin/php /root/wp-cli.phar config create \
   --path=/usr/local/www/wordpress --dbname=wordpress --dbuser=wp \
