@@ -27,7 +27,8 @@ def request(url, timeout):
             connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
             connection = connection_type(parsed.hostname, parsed.port, timeout=timeout)
             THREAD.connection = connection
-        connection.request("GET", parsed.path, headers={"User-Agent": "pagefeather-vps-research/1"})
+        path_and_query = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
+        connection.request("GET", path_and_query, headers={"User-Agent": "pagefeather-vps-research/1"})
         response = connection.getresponse()
         body = response.read()
         error = None
