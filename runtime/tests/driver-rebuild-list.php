@@ -1,5 +1,5 @@
 <?php
-// Run by driver-rebuild-list.test.mjs (pagefeather#4863): php driver-rebuild-list.php <plugin dir> <list|plain|native> <SQL as JSON>
+// Run by driver-rebuild-list.test.mjs (pagefeather#4863): php driver-rebuild-list.php <plugin dir> <list|plain|batch|native> <SQL as JSON>
 // The pinned driver on D1_PDO, or for 'native' on PDO SQLite, as deploy/import runs it. Each message goes to the parent as an "@call " line; the reply is one line on stdin.
 // The test fails on any message of PHP: they go to the parent with the replies.
 error_reporting( -1 );
@@ -39,6 +39,11 @@ function pf_test_statement( $sql, $tag = '@result ' ) {
 		post_message_to_js( json_encode( array( 'test_do' => substr( $sql, 4 ) ) ) );
 		return;
 	}
+	// '@failures': what the D1 layer kept about the statements that failed.
+	if ( '@failures' === $sql ) {
+		fwrite( STDOUT, $tag . json_encode( array( 'ok' => true, 'rows' => D1_PDO::$failures ) ) . "\n" );
+		return;
+	}
 	// '@raw:<SQL>': past the driver, on its SQLite connection. In 'native' mode the parent cannot reach that database.
 	if ( 0 === strpos( $sql, '@raw:' ) ) {
 		$rows = $dbh->get_connection()->get_pdo()->query( substr( $sql, 5 ) )->fetchAll( PDO::FETCH_NUM );
@@ -71,6 +76,10 @@ function pf_test_statement( $sql, $tag = '@result ' ) {
 }
 if ( 'list' === $argv[2] ) {
 	define( 'JS_SQL_LIST', true );
+}
+// 'batch': a database that runs a list in one transaction and commits each other statement (pagefeather#5264).
+if ( 'batch' === $argv[2] ) {
+	define( 'JS_SQL_BATCH', true );
 }
 // 'wpdb': each statement passes the query filter of php/real-transactions.php first, as through $wpdb.
 $filter = null;

@@ -174,6 +174,15 @@ class D1_PDO extends PDO {
 		return defined( 'JS_SQL_LIST' ) && function_exists( 'post_message_to_js' );
 	}
 
+	/** pagefeather#5264: true when the Worker runs a statement list as one batch (D1). */
+	public function takes_batch() {
+		return defined( 'JS_SQL_BATCH' ) && function_exists( 'post_message_to_js' );
+	}
+
+	/** The limits of one statement of a batch. Over them D1 refuses it, so the list is not sent. */
+	const BATCH_STATEMENT_BYTES = 100000;
+	const BATCH_PARAMS          = 100;
+
 	/** @var bool The object refused the last list and undid its catalog rows itself (pagefeather#4863). */
 	public $catalog_undone = false;
 
@@ -257,6 +266,10 @@ class D1_PDO extends PDO {
 					$params[ $i ] = array( '$b' => base64_encode( $v ) );
 				}
 			}
+			// The rewrite above moves the long texts of a long statement into parameters. A CREATE takes none.
+			if ( $this->takes_batch() && ( strlen( $sql ) > self::BATCH_STATEMENT_BYTES || count( $params ) > self::BATCH_PARAMS || ( $params && preg_match( '/^\s*CREATE\b/i', $sql ) ) ) ) {
+				throw new PDOException( 'D1: pf: over the limits' );
+			}
 			$send[] = array(
 				'sql'    => $sql,
 				'params' => $params,
@@ -283,9 +296,11 @@ class D1_PDO extends PDO {
 		if ( ! is_array( $reply ) || empty( $reply['ok'] ) ) {
 			$this->catalog_undone = ! empty( $reply['catalogUndone'] );
 			$error            = is_array( $reply ) && isset( $reply['error'] ) ? $reply['error'] : 'no reply from the Worker';
-			$at               = is_array( $reply ) && isset( $reply['at'], $send[ $reply['at'] ] ) ? $reply['at'] : 0;
+			// A D1 batch does not say which statement failed, so the DROP of the table stands for it: it names the table.
+			// Any other list keeps its first statement.
+			$at               = is_array( $reply ) && isset( $reply['at'], $send[ $reply['at'] ] ) ? $reply['at'] : ( $this->takes_batch() ? null : 0 );
 			self::$failures[] = array(
-				'sql'   => $send[ $at ]['sql'],
+				'sql'   => null === $at ? 'DROP TABLE `' . str_replace( '`', '``', $table ) . '`' : $send[ $at ]['sql'],
 				'error' => $error,
 			);
 			throw new PDOException( 'D1: ' . $error );

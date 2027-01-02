@@ -219,7 +219,16 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		// numbers or an ArrayBuffer; send it back to PHP as {"$b": base64}.
 		// (Found 2026-11-05: Wordfence stores its settings in a BLOB column and
 		// read them back as a PHP array, a fatal error on activation.)
-		const params = (m.params || []).map((v) => (v && typeof v === 'object' && typeof v.$b === 'string' ? b64decode(v.$b).buffer : v));
+		const bound = (values) => (values || []).map((v) => (v && typeof v === 'object' && typeof v.$b === 'string' ? b64decode(v.$b).buffer : v));
+		// pagefeather#5264: the writes of one ALTER TABLE. A D1 batch is one transaction: all run, or none.
+		if (m.list !== undefined) {
+			await workerState.ENV.DB.batch(m.list.map((s) => workerState.ENV.DB.prepare(s.sql).bind(...bound(s.params))));
+			if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+			stats.ms += Date.now() - t;
+			for (const s of m.list) stats.log.push(acknowledgedLine(s.sql));
+			return '{"ok":true}';
+		}
+		const params = bound(m.params);
 		const stmt = workerState.ENV.DB.prepare(m.sql).bind(...params);
 		const returnsRows = statementKind(m.sql).rows;
 		let reply;
@@ -247,8 +256,10 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY; // #5033: a late failure is not the next request's
 		stats.ms += Date.now() - t;
 		const error = String((e && e.message) || e);
-		noteFailure({ sql: m.sql.slice(0, 400), error, src: 'd1' });
-		stats.log.push('ERR ' + m.sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
+		// A batch does not say which statement failed, so the DROP of the table stands for it: it names the table.
+		const sql = m.list === undefined ? m.sql : 'DROP TABLE `' + String(m.table).replace(/`/g, '``') + '`';
+		noteFailure({ sql: sql.slice(0, 400), error, src: 'd1' });
+		stats.log.push('ERR ' + sql.slice(0, 160).replace(/\s+/g, ' ') + ' => ' + error.slice(0, 120));
 		return JSON.stringify({ ok: false, error });
 	}
 }

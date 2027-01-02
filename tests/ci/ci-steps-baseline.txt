@@ -126,6 +126,7 @@ SQLite driver, NOT NULL and a new type over rows that are there (pagefeather#530
 SQLite driver, a hex or bit literal as a column DEFAULT (pagefeather#5292)
 SQLite driver, keys written in a column definition as MySQL reads them (pagefeather#5243)
 SQLite driver, a change that repeats a unique key is refused before the first write (pagefeather#5253)
+SQLite driver, ALTER TABLE on D1 runs as one batch (pagefeather#5264)
 SQLite driver, the key marks stay after MODIFY and CHANGE (pagefeather#5263)
 SQLite driver, a query in a destructor does not change the statement being parsed (pagefeather#5202)
 SQLite driver, ALTER TABLE actions that did nothing answer as MySQL (pagefeather#5188)
