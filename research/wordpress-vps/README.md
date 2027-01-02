@@ -131,7 +131,12 @@ python3 research/wordpress-vps/workload.py --target pagefeather \
 ```
 
 The current Terraform firewall and loopback listeners do not provide that
-client access. The embedded script is usable for local smoke runs now; a
+client access. Terraform embeds `boot-smoke.py` for local smoke runs now; the
+full `workload.py` belongs on the separate load client. This keeps the tested
+boot payload at its prior size. Vultr's published Terraform and API references
+describe base64 encoding for startup scripts and user data but do not state a
+maximum payload size; check the provider limit before changing the embedded
+script. A
 separate private load-client path is required for a controlled cross-host
 comparison. Match content, active plugins, cache state, TLS path, client
 distance, warmup and request rate before comparing numbers. Docker, FreeBSD
@@ -185,11 +190,19 @@ record.
 Without `--arrival-rate`, timed mode is a closed loop: each client worker
 starts its next request after the prior answer. `--arrival-rate` instead
 schedules requests at a fixed rate and records requests dropped when its
-bounded client queue fills. Both modes record successful and all-attempt
-latency, selected guest headers, body hashes and failure counts. p99 is null
-until that latency distribution has at least 1,000 samples. Any failed or
-dropped request makes the command exit 1 after writing JSON. The timed JSON is
-schema 2; the small boot smoke keeps schema 1.
+bounded client queue fills. Its reported latency starts at the scheduled
+arrival, so it includes time waiting for a client worker. Request-start
+latency is also retained. Warmup and measurement share worker connections;
+the result counts new connections. Both modes record successful and
+all-attempt latency, guest cache-status counts, missing and distinct render
+stamps, body hashes and failure counts. For Pagefeather, warm HTML must show
+either guest HIT on every request or one stable render stamp; bypass HTML must
+show no HIT and more than one render stamp. A failed warmup reports its
+status, error and dropped counts. A measured cell stops after 50 consecutive
+failed requests and writes the reason. p99 is null until that latency
+distribution has at least 1,000 samples. Any failed or dropped request, or a
+failed Pagefeather cache check, makes the command exit 1 after writing JSON.
+The timed JSON is schema 2; the small boot smoke keeps schema 1.
 
 ## Teardown
 

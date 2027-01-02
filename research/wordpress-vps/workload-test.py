@@ -9,6 +9,7 @@ import json
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,7 @@ class BootRenderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             temp = pathlib.Path(directory)
             (temp / "main.tf").write_text(locals_block)
-            for name in ("freebsd.sh", "linux.sh", "workload.py"):
+            for name in ("freebsd.sh", "linux.sh", "boot-smoke.py"):
                 shutil.copyfile(ROOT / name, temp / name)
             result = subprocess.run(
                 ["terraform", f"-chdir={temp}", "console", "-no-color"],
@@ -49,7 +50,7 @@ class BootRenderTest(unittest.TestCase):
             r'"\$JAIL_ROOT/usr/local/bin/pf-workload.py"', boot,
         )
         self.assertIsNotNone(match)
-        self.assertEqual(base64.b64decode(match.group(1)), SCRIPT.read_bytes())
+        self.assertEqual(base64.b64decode(match.group(1)), (ROOT / "boot-smoke.py").read_bytes())
         packages = re.search(r"pkg -j pfstock install -y (.*?)\n\n", boot, re.S)
         self.assertIsNotNone(packages)
         installed = set(re.findall(r"php83-[a-z0-9]+", packages.group(1)))
@@ -68,7 +69,14 @@ class BootRenderTest(unittest.TestCase):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self):
+        with self.server.stamp_lock:
+            stall = self.server.stall_once_s
+            self.server.stall_once_s = 0
+        if stall:
+            time.sleep(stall)
         if self.server.delay_s:
             time.sleep(self.server.delay_s)
         self.server.seen_paths.append(self.path)
@@ -84,9 +92,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Content-Type", "application/json" if path == "/wp-json/wp/v2/posts" and not self.server.html_posts else "text/html")
-        self.send_header("CF-Cache-Status", "HIT")
+        self.send_header("CF-Cache-Status", self.server.cache_status)
         self.send_header("Age", "12")
-        self.send_header("X-PF-Rendered", "1234567890")
+        if self.server.stamp_mode != "missing":
+            with self.server.stamp_lock:
+                self.server.stamp_number += 1
+                stamp = str(self.server.stamp_number) if self.server.stamp_mode == "changing" else "1234567890"
+            self.send_header("X-PF-Rendered", stamp)
         self.end_headers()
         self.wfile.write(body)
 
@@ -102,6 +114,11 @@ class WorkloadTest(unittest.TestCase):
         cls.server.html_posts = False
         cls.server.html_error = False
         cls.server.delay_s = 0
+        cls.server.stall_once_s = 0
+        cls.server.cache_status = "HIT"
+        cls.server.stamp_mode = "fixed"
+        cls.server.stamp_number = 0
+        cls.server.stamp_lock = threading.Lock()
         cls.server.seen_paths = []
         cls.server.seen_access = []
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -118,6 +135,10 @@ class WorkloadTest(unittest.TestCase):
         self.server.html_posts = False
         self.server.html_error = False
         self.server.delay_s = 0
+        self.server.stall_once_s = 0
+        self.server.cache_status = "HIT"
+        self.server.stamp_mode = "fixed"
+        self.server.stamp_number = 0
         self.server.seen_paths.clear()
         self.server.seen_access.clear()
 
@@ -167,7 +188,8 @@ class WorkloadTest(unittest.TestCase):
         self.assertGreater(row["completed"], 0)
         self.assertGreaterEqual(row["elapsed_s"], 0.16)
         self.assertLess(row["elapsed_s"], 0.8)
-        self.assertEqual(row["latency_ms_200"]["p99"], None)
+        self.assertEqual(row["latency_ms_200"]["p99"] is not None,
+                         row["latency_ms_200"]["samples"] >= 1000)
         self.assertEqual(row["latency_ms_all"]["samples"], row["completed"])
         self.assertEqual(row["body_hashes_200"], [hashlib.sha256(b"WordPress baseline").hexdigest()])
         self.assertEqual(row["samples"][0]["headers"], {
@@ -184,7 +206,47 @@ class WorkloadTest(unittest.TestCase):
         self.server.html_error = True
         result = self.timed("html-warm", "--warmup-seconds", "0.05")
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(json.loads(result.stdout)["preflight_error"], "warmup failed")
+        output = json.loads(result.stdout)
+        self.assertEqual(output["preflight_error"], "warmup failed")
+        self.assertEqual(output["status_counts"], {"200": output["completed"]})
+        self.assertEqual(output["error_counts"], {"UnexpectedBodyHash": output["completed"]})
+        self.assertEqual(output["client_dropped"], 0)
+
+    def test_warmup_reuses_measured_connection(self):
+        result = self.timed("html-warm", "--warmup-seconds", "0.05", "--concurrency", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads(result.stdout)["result"]
+        self.assertEqual(row["connections_opened"], 0)
+        self.assertTrue(all(not sample["connection_opened"] for sample in row["samples"]))
+
+    def test_pagefeather_warm_cache_failure_and_inner_hit(self):
+        self.server.cache_status = "MISS"
+        self.server.stamp_mode = "changing"
+        result = self.timed(target="pagefeather")
+        self.assertEqual(result.returncode, 1)
+        row = json.loads(result.stdout)["result"]
+        self.assertEqual(row["cache_status_counts"], {"MISS": row["completed"]})
+        self.assertEqual(row["missing_render_stamp"], 0)
+        self.assertGreater(row["distinct_render_stamps"], 1)
+        self.assertIn("warm HTML", row["cache_state_error"])
+        self.server.stamp_mode = "fixed"
+        result = self.timed(target="pagefeather")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pagefeather_bypass_cache_failure_and_proof(self):
+        result = self.timed("html-bypass", target="pagefeather")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("bypass HTML", json.loads(result.stdout)["result"]["cache_state_error"])
+        self.server.cache_status = "BYPASS"
+        self.server.stamp_mode = "missing"
+        result = self.timed("html-bypass", target="pagefeather")
+        self.assertEqual(result.returncode, 1)
+        row = json.loads(result.stdout)["result"]
+        self.assertEqual(row["missing_render_stamp"], row["completed"])
+        self.server.stamp_mode = "changing"
+        result = self.timed("html-bypass", target="pagefeather")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(json.loads(result.stdout)["result"]["distinct_render_stamps"], 1)
 
     def test_fixed_rate_has_arrival_accounting(self):
         result = self.timed("html-bypass", "--arrival-rate", "20")
@@ -198,6 +260,34 @@ class WorkloadTest(unittest.TestCase):
         self.assertEqual(row["completed"], row["sent"])
         self.assertEqual(row["failed"], 0)
         self.assertTrue(all("queue_ms" in sample for sample in row["samples"]))
+
+    def test_fixed_rate_scheduled_latency_includes_stall(self):
+        self.server.stall_once_s = 0.35
+        result = self.timed("html-bypass", "--duration", "0.5", "--concurrency", "1",
+                            "--arrival-rate", "20")
+        row = json.loads(result.stdout)["result"]
+        self.assertEqual(row["latency_basis"], "scheduled")
+        self.assertGreater(row["client_queued"], 0)
+        self.assertGreater(row["latency_ms_all"]["mean"], row["latency_ms_request_all"]["mean"])
+        self.assertTrue(any(sample["scheduled_latency_ms"] > sample["latency_ms"] + 50
+                            for sample in row["samples"]))
+
+    def test_refused_target_stops_after_fifty_failures(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--target", "test", "--base-url",
+             f"http://127.0.0.1:{port}", "--profile", "rest", "--duration", "2",
+             "--concurrency", "8", "--expect-body-sha256", "0" * 64],
+            capture_output=True, text=True, check=False, timeout=5,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        row = json.loads(result.stdout)["result"]
+        self.assertEqual(row["stop_reason"], "50 consecutive failed requests")
+        self.assertGreaterEqual(row["completed"], 50)
+        self.assertLess(row["completed"], 70)
+        self.assertEqual(row["status_counts"], {"transport": row["completed"]})
 
     def test_fixed_rate_client_drops_are_failures(self):
         self.server.delay_s = 0.08
