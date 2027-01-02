@@ -8,7 +8,7 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import { createLedger } from '../../../runtime/mem-ledger.mjs'; // the product's own shape, so a change there fails here
 import { marked } from '../wrap.mjs';
-import { run, judge, record, request, login, plan, testConfig, checkSetup, cloudflare, kindsOf, main, Refusal, NONCE_WAIT_MS, QUIET_MS } from '../runner.mjs';
+import { run, judge, record, request, login, plan, testConfig, checkSetup, cloudflare, kindsOf, main, Refusal, SIZES, NONCE_WAIT_MS, QUIET_MS } from '../runner.mjs';
 
 const ACCOUNT = 'a'.repeat(32);
 const url = (n) => `https://${n}.example.workers.dev`;
@@ -119,6 +119,34 @@ test('two copies with an unlike text setting or placement are refused by name, a
 	await assert.rejects(start((n) => ({ placement: { region: n === 'cold-1' ? 'azure:westus2' : 'aws:us-east-2' } })), /same settings: placement$/);
 });
 
+test('the start line has a digest per copy that changes with the site, a hidden value, a binding id and the host', async () => {
+	const digest = async (extra = {}, sites) => {
+		const w = world();
+		w.deps.api.settings = cloudflare({ account: ACCOUNT, token: 't', fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ success: true, result: { observability: { enabled: true, logs: { enabled: true, invocation_logs: true } }, bindings: [{ type: 'plain_text', name: 'MAIL', text: extra.mail || 'me@example.com' }, { type: 'hyperdrive', name: 'DB', id: extra.db || 'db-id-1' }, { type: 'secret_text', name: 'COLD_NONCE' }], placement: { host: extra.host || 'db.example.com:3306' } } }) }) }).settings;
+		await go(w, sites && { setup: sites });
+		assert.ok(!/me@|db-id|db\.example/.test(JSON.stringify(w.out)), 'no full value and no id is written');
+		return w.out[0].same;
+	};
+	const first = await digest();
+	assert.deepEqual(Object.keys(first), ['1', '2']);
+	assert.notEqual(first[1], first[2]);
+	assert.deepEqual(await digest(), first);
+	const turned = setupOf(1); turned.sites.reverse();
+	assert.deepEqual(await digest({}, turned), first, 'the order of the copies does not matter');
+	for (const e of [{ mail: 'x' }, { db: 'db-id-2' }, { host: 'other' }]) assert.notEqual((await digest(e))[1], first[1], JSON.stringify(e));
+	const moved = setupOf(1); Object.assign(moved.sites[0], { name: 'cold-9', url: url('cold-9') });
+	assert.notEqual((await digest({}, moved))[1], first[1]);
+});
+
+test('a binding id that changes during the sitting voids it', async () => {
+	const w = world();
+	let reads = 0;
+	w.deps.api.settings = async () => ({ logs: true, vars: {}, text: {}, full: [{ type: 'hyperdrive', name: 'DB', id: ++reads > 2 ? 'y' : 'x' }] });
+	const end = await go(w);
+	assert.equal(end.complete, false);
+	assert.match(end.stop, /copy 1: the settings changed during the run: a binding/);
+});
+
 test('approach A: old answers after the first new one only mean wait', async () => {
 	const flip = (ms) => world({ approach: 'a', hook: (r, x, s) => { if (s.from !== s.nonce) Object.assign(s, { from: s.nonce, since: r.at + r.totalMs }); else if (r.at < s.since + ms) r.headers['x-cold-gateway'] = JSON.stringify({ nonce: 'old', seq: 9 }); } });
 	const a = flip(9000);
@@ -157,10 +185,14 @@ test('stops: failures in a row, no proof, slot end, log capture lost', async () 
 
 test('refuses before the first request', async () => {
 	const bad = async (over, re, edit = () => {}) => { const w = world(); edit(w); await assert.rejects(go(w, over), re); assert.equal(w.sent.length, 0); };
-	await bad({ purpose: 'result' }, /at least 36 cold/);
-	await bad({ purpose: 'pilot' }, /needs 1 site/);
-	await bad({ purpose: 'pilot', setup: setupOf(1, 1) }, /20 cold samples/);
-	await bad({ purpose: 'pilot', setup: setupOf(1, 1), cold: 20, page: 'edit' }, /20 cold samples/);
+	await bad({ purpose: 'result' }, /at least 18 cold/);
+	await bad({ purpose: 'result', cold: 17, warm: 100 }, /at least 18 cold/);
+	await bad({ purpose: 'result', cold: 18, warm: 99 }, /100 warm/);
+	await bad({ purpose: 'pilot', setup: setupOf(1, 1) }, /needs 2 sites/);
+	await bad({ purpose: 'pilot' }, /10 cold samples/);
+	await bad({ purpose: 'pilot', cold: 10 }, /200 warm/);
+	await bad({ purpose: 'pilot', cold: 10, warm: 200, setup: setupOf(4) }, /of cell 1/);
+	await bad({ purpose: 'pilot', cold: 10, warm: 200, page: 'edit' }, /10 cold samples/);
 	await bad({}, /same settings/, (w) => { w.vars = { 'cold-2': 'off' }; });
 	await bad({ page: 'woo' }, /has no page/);
 	await bad({ untilMs: 1 }, /not in the future/);
@@ -266,6 +298,16 @@ test('config: only main changes, and a real site name is refused', () => {
 	assert.equal(testConfig(t, 'b'), t.replace('index.js', '../research/cold-start/entry-b.mjs'));
 	assert.throws(() => testConfig(t, 'a'), Refusal);
 	assert.throws(() => testConfig(t.replace('cold-1', 'shop'), 'b'), Refusal);
+});
+
+test('one sitting of a pilot and of a result has the planned size on both copies', async () => {
+	assert.deepEqual(SIZES, { result: [18, 100], pilot: [10, 200], trial: [3, 3] });
+	for (const [purpose, cold, warm] of [['pilot', 10, 200], ['result', 18, 100]]) {
+		const w = world();
+		const end = await go(w, { purpose, cold, warm });
+		assert.equal(end.complete, true, end.stop);
+		for (const c of [1, 2]) assert.deepEqual([end.counts[`${c}/new`], end.counts[`${c}/quiet`], end.counts[`${c}/warm`]], [cold, cold, warm]);
+	}
 });
 
 test('plan: cell 1 needs the 216 page uploads of the README, plus the start-only ones', () => {

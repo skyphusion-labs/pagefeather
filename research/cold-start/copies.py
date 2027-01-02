@@ -10,7 +10,7 @@ import split as S
 
 KINDS, FIELDS = ('new', 'quiet', 'warm'), ('clientMs', 'cpuMs')
 PAIRS = (('1', '2'), ('3', '4'), ('5', '6'), ('4', '1'), ('6', '3'), ('2', '5'))  # each copy is listed first one time; round 2 is the reverse
-SAMPLES, ALPHA, APART_MS = 3, 0.05, 4 * 3600 * 1000
+SAMPLES, ALPHA, APART_MS = 3, 0.05, S.APART_MS
 ENOUGH, AGAIN = 5, 2 / 3  # one odd copy among six makes 5 pairs
 
 
